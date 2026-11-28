@@ -1499,7 +1499,7 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
         </button>
         <button onClick={() => doPrint('chart')} className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 一覧表印刷</button>
         <button onClick={() => doPrint('half')} title="1〜15日と16日〜をA3縦2枚に分けて刷ります（両面印刷で表裏）。1か月を1枚に刷るより文字が約1.5倍になります。"
-          className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 一覧表印刷（半月ずつ）</button>
+          className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 一覧表印刷0.5</button>
         <button onClick={() => doPrint('list')} className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 予約リスト印刷</button>
         {/* 入浴・洗濯管理表。日曜はじまりの1週間ぶんを Excel で落とす。 */}
         <span className="inline-flex items-center gap-1 rounded-lg bg-teal-50 border border-teal-200 px-2 py-1"
