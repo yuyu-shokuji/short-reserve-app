@@ -329,9 +329,11 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
    * 用紙の指定は CSS の @page で、状態が画面に反映されてから印刷を呼ぶ必要がある（nonce で1拍おく）。
    */
   // half … 一覧表を半月ずつ（1〜15日／16日〜）A3縦2枚で刷る。文字を大きくするため（2026-11-28 現場の要望）。
-  const [printWhat, setPrintWhat] = useState<'chart' | 'half' | 'list'>('chart');
+  // names … その月の利用者の氏名だけを A4縦で（同じ人は1回だけ。2026-11-28 現場の要望）。
+  type PrintWhat = 'chart' | 'half' | 'list' | 'names';
+  const [printWhat, setPrintWhat] = useState<PrintWhat>('chart');
   const [printNonce, setPrintNonce] = useState(0);
-  const doPrint = (what: 'chart' | 'half' | 'list') => { setPrintWhat(what); setPrintNonce(n => n + 1); };
+  const doPrint = (what: PrintWhat) => { setPrintWhat(what); setPrintNonce(n => n + 1); };
   useEffect(() => {
     if (!printNonce) return;
     const t = setTimeout(() => window.print(), 80);
@@ -934,6 +936,23 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
       || a.start.localeCompare(b.start);
   }), [rows, furiOf]);
 
+  /**
+   * 利用者名印刷の中身。予約リストと同じあいうえお順で、同じ人は1回だけ（氏名の空白の違いは無視）。
+   * 当月利用者数と同じ数え方にそろえる（キャンセル待ちの行にいる人は、まだ利用していないので入れない）。
+   */
+  const nameList = useMemo(() => {
+    const waiting = new Set(rooms.filter(r => r.staging).map(r => r.building));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const r of listRows) {
+      if (waiting.has(r.building)) continue;
+      const k = r.name.replace(/[\s　]+/g, '');
+      if (seen.has(k)) continue;
+      seen.add(k); out.push(r.name);
+    }
+    return out;
+  }, [listRows, rooms]);
+
   // 紙は A3横1枚。部屋数ぶんの高さははみ出しがちなので、その分だけ全体を縮める。
   // 横は縮めたあとにちょうど紙幅になるよう、先に広げた幅を入れておく。
   /**
@@ -1332,7 +1351,7 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
       <style>{`
         @media print {
           /* 台帳（A3横1枚）と一覧（A4縦）は別々に刷る。押したボタンで用紙ごと切り替える。 */
-          @page { size: ${printChart ? 'A3 landscape' : printHalf ? 'A3 portrait' : 'A4 portrait'}; margin: ${printWhat === 'list' ? '10mm' : '6mm'}; }
+          @page { size: ${printChart ? 'A3 landscape' : printHalf ? 'A3 portrait' : 'A4 portrait'}; margin: ${printWhat === 'list' || printWhat === 'names' ? '10mm' : '6mm'}; }
           body * { visibility: hidden !important; }
           .rv-print, .rv-print * { visibility: visible !important; }
           .rv-print { position: absolute; left: 0; top: 0; width: 100%; }
@@ -1342,7 +1361,18 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
           /* 画面用の行間は紙では無駄になるので詰める */
           .rv-print > * + * { margin-top: 2px !important; }
           /* 押していないほうは紙に出さない */
-          ${printChart ? '.rv-list, .rv-halves' : printHalf ? '.rv-list, .rv-chart, .rv-printhead' : '.rv-chart, .rv-halves'} { display: none !important; }
+          ${({
+            chart: '.rv-list, .rv-halves, .rv-names',
+            half: '.rv-list, .rv-chart, .rv-printhead, .rv-names',
+            list: '.rv-chart, .rv-halves, .rv-names',
+            names: '.rv-list, .rv-chart, .rv-halves, .rv-printhead',
+          } as const)[printWhat]} { display: none !important; }
+
+          /* 利用者名一覧（A4縦）。予約リストと同じく14pt。 */
+          .rv-names { display: block !important; }
+          .rv-names table { font-size: 14pt; width: 100%; border-collapse: collapse; }
+          .rv-names td { padding: 3px 6px; border-bottom: 1px solid #bbb; color: #000; }
+          .rv-names tr { break-inside: avoid; page-break-inside: avoid; }
 
           /* 半月ずつ（A3縦）。1枚に半月、前半のあと改ページ。 */
           .rv-halves { display: block !important; }
@@ -1501,6 +1531,8 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
         <button onClick={() => doPrint('half')} title="1〜15日と16日〜をA3縦2枚に分けて刷ります（両面印刷で表裏）。1か月を1枚に刷るより文字が約1.5倍になります。"
           className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 一覧表印刷0.5</button>
         <button onClick={() => doPrint('list')} className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 予約リスト印刷</button>
+        <button onClick={() => doPrint('names')} title="この月の利用者の氏名だけを A4縦で刷ります。同じ人が何回使っても1回だけ出ます（あいうえお順）。"
+          className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 利用者名印刷</button>
         {/* 入浴・洗濯管理表。日曜はじまりの1週間ぶんを Excel で落とす。 */}
         <span className="inline-flex items-center gap-1 rounded-lg bg-teal-50 border border-teal-200 px-2 py-1"
           title="選んだ週の入浴・洗濯管理表を Excel で作ります。">
@@ -1877,6 +1909,21 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* 利用者名印刷（A4縦）。押したときだけ組み立てる。画面には出さない。 */}
+      {printWhat === 'names' && !loading && (
+        <div className="rv-names hidden">
+          <div className="mb-2 text-base font-bold">
+            ネオライフサポート　ショートステイ　利用者名一覧　{year}年{month}月（{nameList.length}名・あいうえお順）
+            <span className="ml-3 text-[10px] font-normal text-gray-600">印刷 {today}</span>
+          </div>
+          <table>
+            <tbody>
+              {nameList.map(n => <tr key={n}><td>{n}</td></tr>)}
+            </tbody>
+          </table>
         </div>
       )}
 
