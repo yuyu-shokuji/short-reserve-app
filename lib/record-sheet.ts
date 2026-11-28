@@ -47,6 +47,7 @@ const FORMS = {
     roomRows: [5, 8, 11, 14, 17, 20, 23, 26, 29, 32],
     colRoom: 2, colName: 3, colVisit: 33,              // B / C / AG
     meds: true,                                        // 服薬管理欄（Z〜AF）がある
+    noteCols: [5, 20] as [number, number],             // 利用者の下の行の E〜T に備考
   },
   '2': {
     tpl: rec2 as unknown as Template,
@@ -63,6 +64,7 @@ const FORMS = {
     roomRows: [5, 9, 13, 17, 21, 25, 29, 33, 37, 41],
     colRoom: 2, colName: 3, colVisit: 0,               // ②に来所帰所の欄は無い
     meds: false,
+    noteCols: null,
   },
 } as const;
 
@@ -116,11 +118,16 @@ async function loadStays() {
   const peopleRows = data[SHEET.people] ?? [];
   const uh = head(peopleRows);
   const meds = new Map<string, MedKey[]>();
+  // 利用者の備考。記録表①の利用者の下の行（E〜T）に出す。
+  const notes = new Map<string, string>();
   for (const r of peopleRows.slice(1)) {
+    const k = nameKey(cell(r, uh.indexOf('氏名')));
     const m = parseMeds(cell(r, uh.indexOf('服薬管理')));
-    if (m.length) meds.set(nameKey(cell(r, uh.indexOf('氏名'))), m);
+    if (m.length) meds.set(k, m);
+    const n = cell(r, uh.indexOf('備考'));
+    if (n) notes.set(k, n);
   }
-  return { units, stays, meds };
+  return { units, stays, meds, notes };
 }
 
 const nameKey = (s: string) => String(s ?? '').replace(/[\s　]+/g, '');
@@ -245,7 +252,7 @@ export async function buildRecordSheet(day: string, form: FormKey): Promise<Reco
   const dayList = Array.from({ length: DAYS }, (_, i) => addDays(day, i)).filter(x => x.slice(0, 7) === day.slice(0, 7));
   const lastDay = dayList[dayList.length - 1];
   const d2 = Number(lastDay.slice(8));
-  const { units, stays, meds } = await loadStays();
+  const { units, stays, meds, notes } = await loadStays();
   // 1ページ＝1ユニット×1日。ユニットの中で日付を並べる（表＝1日目、裏＝2日目、次の紙の表＝3日目…）。
   // 日数が奇数なら、ユニットの最後に白紙（day: null）を足して、次のユニットが新しい紙の表から始まるようにする。
   // 最後のユニットのあとは足さない（裏が空くだけなので）。
@@ -336,6 +343,21 @@ export async function buildRecordSheet(day: string, form: FormKey): Promise<Reco
         const m = o ? meds.get(nameKey(o.name)) : undefined;
         const today = m && o ? medsOnDay(m, o, pd) : [];
         if (today.length) putMeds(ws, t, off, tr, today);
+      }
+      if (f.noteCols) {
+        // 利用者の下の行（3行目）の E〜T を1つにつないで、利用者シートの備考を入れる（2026-11-28 現場の指定）。
+        // ⚠️ ひな形は部屋によって E〜S だったり E〜T だったりする（手作業の名残）。いったん外して E〜T にそろえる。
+        const [c1, c2] = f.noteCols;
+        const nr = off + tr + 2;
+        for (const mg of t.merges) {
+          if (mg[0] === tr + 2 && mg[2] === tr + 2 && mg[1] <= c2 && mg[3] >= c1) ws.unMergeCells(nr, mg[1], nr, mg[3]);
+        }
+        ws.mergeCells(nr, c1, nr, c2);
+        const nc = ws.getCell(nr, c1);
+        nc.value = (o && notes.get(nameKey(o.name))) || null;
+        // 長い備考は2行に折り返す（行の高さ 30.75pt に10ptなら2行入る）
+        nc.font = { name: 'ＭＳ Ｐゴシック', size: 10 };
+        nc.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true, indent: 1 };
       }
       if (f.colVisit) {
         const vc = ws.getCell(r, f.colVisit);
