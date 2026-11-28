@@ -89,6 +89,8 @@ const LEFT_PANEL_FROM_DAY = 20;
 type PanelSide = 'left' | 'right';
 // A3横（余白6mm）の印刷できる範囲。1mm = 96/25.4 px。
 const PRINT_W = 1542, PRINT_H = 1077;
+// A3縦（余白6mm）。半月ずつの印刷で使う。
+const PRINT_W_P = 1077, PRINT_H_P = 1542;
 
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -326,9 +328,10 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
    * 印刷は台帳（A3横）と予約一覧（A4縦）で紙が違うので、ボタンも別にして押したほうだけ刷る。
    * 用紙の指定は CSS の @page で、状態が画面に反映されてから印刷を呼ぶ必要がある（nonce で1拍おく）。
    */
-  const [printWhat, setPrintWhat] = useState<'chart' | 'list'>('chart');
+  // half … 一覧表を半月ずつ（1〜15日／16日〜）A3縦2枚で刷る。文字を大きくするため（2026-11-28 現場の要望）。
+  const [printWhat, setPrintWhat] = useState<'chart' | 'half' | 'list'>('chart');
   const [printNonce, setPrintNonce] = useState(0);
-  const doPrint = (what: 'chart' | 'list') => { setPrintWhat(what); setPrintNonce(n => n + 1); };
+  const doPrint = (what: 'chart' | 'half' | 'list') => { setPrintWhat(what); setPrintNonce(n => n + 1); };
   useEffect(() => {
     if (!printNonce) return;
     const t = setTimeout(() => window.print(), 80);
@@ -456,62 +459,80 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
         return out;
       });
 
-      // 予約毎の表示では氏名は1回だけ。行ごとに連続している範囲を拾い、
-      // 昼 → 夕 → 朝 の順でいちばん長い行を選んで、その真ん中のマスに出す。
-      // 名前の繰り返しが消えるぶん、文字を大きくできる。
-      const runs = new Map<string, { rv: Reservation; row: number; s: number; e: number }[]>();
-      for (let mi = 0; mi < MEAL_KEYS.length; mi++) {
-        let i = 0;
-        while (i < daysInMonth) {
-          const rv = days[i][mi].eaters[0];
-          if (!rv) { i++; continue; }
-          let j = i;
-          while (j + 1 < daysInMonth && days[j + 1][mi].eaters[0]?.id === rv.id) j++;
-          if (!runs.has(rv.id)) runs.set(rv.id, []);
-          runs.get(rv.id)!.push({ rv, row: mi, s: i, e: j });
-          i = j + 1;
-        }
-      }
-      type Run = { rv: Reservation; row: number; s: number; e: number };
-      /** 上下に隣り合って重なっていれば、同じひとかたまり。斜めだけの接触はつながりと見ない。 */
-      const touches = (a: Run, b: Run) => Math.abs(a.row - b.row) === 1 && a.s <= b.e && b.s <= a.e;
-      for (const seen of runs.values()) {
-        // 同じ予約でも、食事の無い時間帯で分断されて離れ小島になることがある。
-        // 例）1泊2日で16:00入所・09:00退所＝初日の夕と二日目の朝だけ。斜めに離れて枠が2つに割れ、
-        //     別の予約に見えてしまう。そこで予約毎の表示は、離れたかたまりごとに1回出す。
-        const groups: Run[][] = [];
-        const taken = new Array(seen.length).fill(false);
-        for (let i = 0; i < seen.length; i++) {
-          if (taken[i]) continue;
-          const g = [seen[i]];
-          taken[i] = true;
-          for (let k = 0; k < g.length; k++) {
-            for (let j = 0; j < seen.length; j++) {
-              if (!taken[j] && touches(g[k], seen[j])) { taken[j] = true; g.push(seen[j]); }
-            }
-          }
-          groups.push(g);
-        }
-
-        for (const g of groups) {
-          let best: Run | undefined;
-          for (const pref of [1, 2, 0]) {                       // 昼・夕・朝
-            const cand = g.filter(x => x.row === pref).sort((a, b) => (b.e - b.s) - (a.e - a.s))[0];
-            if (cand) { best = cand; break; }
-          }
-          if (!best) continue;
-          const mid = Math.floor((best.s + best.e) / 2);
-          days[mid][best.row].label = {
-            rv: best.rv, runLen: best.e - best.s + 1,
-            offCells: (best.s + best.e) / 2 - mid,
-          };
-        }
-      }
-
       map.set(key, days);
     }
     return map;
   }, [grid, rooms, daysInMonth, year, month]);
+
+  /**
+   * 予約毎の表示で氏名を出すマス。lo〜hi（日の番号、0始まり）の範囲だけを見て決める。
+   * ⚠️ 半月ずつの印刷では、月の途中で切れた塊にもそれぞれの紙で名前を出したいので、
+   *    範囲ごとに置き直す（1か月ぶんの位置のままだと、名前がもう片方の紙に行ってしまう）。
+   */
+  type Label = NonNullable<MealCell['label']>;
+  const labelsOf = (days: MealCell[][], lo: number, hi: number): (Label | undefined)[][] => {
+    const out: (Label | undefined)[][] = days.map(d => d.map(() => undefined));
+    // 予約毎の表示では氏名は1回だけ。行ごとに連続している範囲を拾い、
+    // 昼 → 夕 → 朝 の順でいちばん長い行を選んで、その真ん中のマスに出す。
+    // 名前の繰り返しが消えるぶん、文字を大きくできる。
+    const runs = new Map<string, { rv: Reservation; row: number; s: number; e: number }[]>();
+    for (let mi = 0; mi < MEAL_KEYS.length; mi++) {
+      let i = lo;
+      while (i <= hi) {
+        const rv = days[i][mi].eaters[0];
+        if (!rv) { i++; continue; }
+        let j = i;
+        while (j + 1 <= hi && days[j + 1][mi].eaters[0]?.id === rv.id) j++;
+        if (!runs.has(rv.id)) runs.set(rv.id, []);
+        runs.get(rv.id)!.push({ rv, row: mi, s: i, e: j });
+        i = j + 1;
+      }
+    }
+    type Run = { rv: Reservation; row: number; s: number; e: number };
+    /** 上下に隣り合って重なっていれば、同じひとかたまり。斜めだけの接触はつながりと見ない。 */
+    const touches = (a: Run, b: Run) => Math.abs(a.row - b.row) === 1 && a.s <= b.e && b.s <= a.e;
+    for (const seen of runs.values()) {
+      // 同じ予約でも、食事の無い時間帯で分断されて離れ小島になることがある。
+      // 例）1泊2日で16:00入所・09:00退所＝初日の夕と二日目の朝だけ。斜めに離れて枠が2つに割れ、
+      //     別の予約に見えてしまう。そこで予約毎の表示は、離れたかたまりごとに1回出す。
+      const groups: Run[][] = [];
+      const taken = new Array(seen.length).fill(false);
+      for (let i = 0; i < seen.length; i++) {
+        if (taken[i]) continue;
+        const g = [seen[i]];
+        taken[i] = true;
+        for (let k = 0; k < g.length; k++) {
+          for (let j = 0; j < seen.length; j++) {
+            if (!taken[j] && touches(g[k], seen[j])) { taken[j] = true; g.push(seen[j]); }
+          }
+        }
+        groups.push(g);
+      }
+
+      for (const g of groups) {
+        let best: Run | undefined;
+        for (const pref of [1, 2, 0]) {                       // 昼・夕・朝
+          const cand = g.filter(x => x.row === pref).sort((a, b) => (b.e - b.s) - (a.e - a.s))[0];
+          if (cand) { best = cand; break; }
+        }
+        if (!best) continue;
+        const mid = Math.floor((best.s + best.e) / 2);
+        out[mid][best.row] = {
+          rv: best.rv, runLen: best.e - best.s + 1,
+          offCells: (best.s + best.e) / 2 - mid,
+        };
+      }
+    }
+    return out;
+  };
+
+  /** 氏名を出すマス。画面（1か月）と、半月印刷の前半（1〜15日）・後半（16日〜）。 */
+  const labelGrids = useMemo(() => {
+    const mk = (lo: number, hi: number) =>
+      new Map([...mealGrid].map(([k, days]) => [k, labelsOf(days, lo, hi)] as const));
+    return { full: mk(0, daysInMonth - 1), h1: mk(0, Math.min(14, daysInMonth - 1)), h2: mk(15, daysInMonth - 1) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mealGrid, daysInMonth]);
 
   /** そのマスで食事をする人。塊の枠はこれを基準に描くので、食事の無いマスは枠から外れる。 */
   const occAt = useCallback((roomKey: string, dayIdx: number, mealIdx: number): Reservation | undefined =>
@@ -1022,13 +1043,296 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
   const printZoom = chartH > printBody ? Math.max(0.5, Math.floor((printBody / chartH) * 100) / 100) : 1;
   const printTableW = Math.round((PRINT_W - 2) / printZoom);
 
+  /**
+   * 半月ずつの印刷（A3縦）。
+   * ⚠️ A3横のまま半分にしても文字は大きくならない。縮める割合は表の高さ（部屋×朝昼夕の行数）で決まり、
+   *    日数を減らしても高さは変わらないため。A3縦なら高さに余裕があり、約1.5倍で刷れる。
+   *    幅は16日ぶんで、日付1列が画面とほぼ同じ幅になる。
+   */
+  const printHalf = printWhat === 'half';
+  const halfZoom = chartH ? Math.min(1.5, Math.floor(((PRINT_H_P - 44) / chartH) * 100) / 100) : 1;
+  const halfTableW = Math.round((PRINT_W_P - 2) / halfZoom);
+  const halfDW = Math.floor((halfTableW - fixedW) / 16);
+  const halves = [
+    { key: 'h1', label: '前半', days: dates.filter(d => d <= 15), labels: labelGrids.h1 },
+    { key: 'h2', label: '後半', days: dates.filter(d => d >= 16), labels: labelGrids.h2 },
+  ];
+
+  /**
+   * 部屋×日付の表。画面は1か月ぶん、半月ずつの印刷は 1〜15日・16日〜 を別々に描く。
+   * days … 出す日（1始まり）／dw … 日付1列の幅／labels … 予約毎の表示で名前を出すマス／main … 画面の表か
+   */
+  const chartTable = (opt: {
+    days: number[]; dw: number;
+    labels: Map<string, (Label | undefined)[][]>; main?: boolean;
+  }) => (
+          <table ref={opt.main ? chartRef : undefined} className="rv-table text-[11px]" style={{ width: fixedW + opt.dw * opt.days.length }}>
+            <colgroup>
+              <col style={{ width: OV_W.bld }} />
+              <col style={{ width: OV_W.room }} />
+              <col style={{ width: OV_W.meal }} />
+              {opt.days.map(d => <col key={d} style={{ width: opt.dw }} />)}
+            </colgroup>
+            <thead>
+              <tr>
+                {/* すみれの上の日付行と同じく「日付」（2026-10-30 現場の指定。以前は「部屋」「食」） */}
+                <th colSpan={3} style={{ left: 0 }} className="rv-fix bg-gray-50 px-1 py-1 text-gray-500 font-semibold sticky top-0">日付</th>
+                {opt.days.map(d => {
+                  const w = dowOf(year, month, d);
+                  const isToday = isoOf(year, month, d) === today;
+                  return (
+                    <th key={d} className={`rv-dayhead ${w === '日' || w === '土' ? 'rv-we ' : ''}px-0.5 py-1 font-semibold sticky top-0 z-10 print:static ${dowColor(w)} ${isToday ? 'bg-emerald-100' : dowBg(w) || 'bg-gray-50'}`}>
+                      <div>{d}</div><div className="text-[9px] font-normal">{w}</div>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {(() => {
+                /**
+                 * 並び順（2026-09-22 現場の結論）
+                 *   日付 → さくら計 → さくら → キャンセル待ち01 → 日付 → すみれ計 → すみれ → キャンセル待ち02
+                 *   （キャンセル待ち＝シート上の「仮置き」）
+                 * ・日付行を棟の間にも入れる（下のほうで日付を見失わないように）
+                 * ・仮置きを棟の間にも置く（入れ替えのとき遠くまで運ばなくてよいように）
+                 * ・棟の合計は日付行のすぐ下。一番下に置くと日付と見間違えるため。
+                 */
+                const realB = buildings.filter(b => !b.staging);
+                const stagingB = buildings.find(b => b.staging);
+                const stagingRooms = stagingB?.rooms ?? [];
+
+                const bldTh = (name: string, staging: boolean, span: number) => (
+                  <th rowSpan={span} style={{ left: 0 }}
+                    className={`rv-fix px-1 py-1 text-[10px] font-bold ${
+                      staging ? 'bg-slate-200 text-slate-700'
+                        : name === 'さくら' ? 'bg-rose-50 text-rose-700' : 'bg-purple-50 text-purple-700'}`}>{name}</th>
+                );
+
+                /**
+                 * 棟の間にも入れる日付行。見出しと同じ並びだが、こちらは動かない普通の行。
+                 * 見出し（さくらの上）と同じく、日付の下に曜日も出す（2026-10-30 現場の指定）。
+                 */
+                const dateRow = (key: string) => (
+                  <tr key={key} className="rv-daterow">
+                    <th colSpan={3} style={{ left: 0 }}
+                      className="rv-fix bg-gray-100 px-1 py-1 text-[10px] text-gray-500 font-semibold">日付</th>
+                    {opt.days.map(d => {
+                      const w = dowOf(year, month, d);
+                      const isToday = isoOf(year, month, d) === today;
+                      return (
+                        <th key={d} className={`rv-dayhead ${w === '日' || w === '土' ? 'rv-we ' : ''}px-0.5 py-0.5 text-[10px] font-semibold ${
+                          dowColor(w)} ${isToday ? 'bg-emerald-100' : dowBg(w) || 'bg-gray-100'}`}>
+                          <div>{d}</div><div className="text-[9px] font-normal">{w}</div>
+                        </th>
+                      );
+                    })}
+                  </tr>
+                );
+
+                /** 棟ごとの利用者数。日付行のすぐ下に置く。 */
+                const sumRow = (b: { name: string; rooms: Room[] }) => (
+                  <tr key={`sum-${b.name}`} className="rv-sum">
+                    <th colSpan={3} style={{ left: 0 }}
+                      className={`rv-fix px-1 py-1 text-[10px] font-bold ${
+                        b.name === 'さくら' ? 'bg-rose-100 text-rose-800' : 'bg-purple-100 text-purple-800'}`}>
+                      {b.name} 計
+                    </th>
+                    {opt.days.map(d => {
+                      const c = (countsPerBuilding.get(b.name) ?? [])[d - 1] ?? 0;
+                      const w = dowOf(year, month, d);
+                      const full = c >= b.rooms.filter(r => !r.disabled).length;
+                      return (
+                        <td key={d} title={`${mdOf(isoOf(year, month, d))} ${b.name} ${c}名`}
+                          className={`px-0.5 py-1 text-[11px] font-bold ${dowBg(w) || 'bg-gray-50'} ${
+                            !c ? 'text-gray-300' : full ? 'text-red-600' : 'text-emerald-700'}`}>
+                          {c || ''}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+
+                /** 1部屋ぶん（朝昼夕の3行）。棟のどこに置いても同じように描けるように切り出してある。 */
+                const roomRows = (
+                  b: { name: string; staging: boolean },
+                  rm: Room,
+                  o: { bldSpan?: number; endsGroup?: boolean },
+                ) => {
+                    const roomKey = `${b.name}-${rm.room}`;
+                    const cells = mealGrid.get(roomKey) ?? [];
+                    return (
+                      <Fragment key={roomKey}>
+                        {MEAL_ROWS.map((mr, mi) => (
+                          <tr key={mr.key}
+                            className={`rv-mealrow ${mi === MEAL_ROWS.length - 1 ? 'rv-roomend' : ''} ${
+                              mi === MEAL_ROWS.length - 1 && o.endsGroup ? 'rv-bldend' : ''}`}>
+                            {/* キャンセル待ちは「キャンセル待ち 01」を棟と部屋の2列ぶんで出す
+                                （26px幅の棟の列だけでは7文字が縦に収まらず、行が伸びてしまうため） */}
+                            {o.bldSpan && mi === 0 && b.staging && (
+                              <th rowSpan={o.bldSpan} colSpan={2} style={{ left: 0 }}
+                                className="rv-fix rv-roomend px-0.5 py-1 text-[10px] leading-tight font-bold bg-slate-200 text-slate-700">
+                                キャンセル<br />待ち {pad2(rm.room)}
+                              </th>
+                            )}
+                            {o.bldSpan && mi === 0 && !b.staging && bldTh(b.name, b.staging, o.bldSpan)}
+                            {mi === 0 && !(o.bldSpan && b.staging) && (
+                              <th rowSpan={MEAL_ROWS.length} style={{ left: OV_W.bld }}
+                                className={`rv-fix px-1 py-1 font-bold rv-roomend ${
+                                  rm.disabled ? 'bg-gray-100 text-gray-300'
+                                    : rm.staging ? 'bg-slate-100 text-slate-600' : 'bg-white text-gray-600'}`}>{pad2(rm.room)}</th>
+                            )}
+                            <td style={{ left: OV_W.bld + OV_W.room }}
+                              className="rv-fix px-0.5 py-0 text-[10px] text-gray-500 bg-gray-50">{mr.label}</td>
+
+                            {opt.days.map(d => {
+                              const i = d - 1;                       // マス目は月ぜんぶぶんあるので、日から引く
+                              const iso = isoOf(year, month, d);
+                              const w = dowOf(year, month, d);
+                              const cell = cells[i]?.[mi] ?? { eaters: [] as Reservation[] };
+                              const lab = opt.labels.get(roomKey)?.[i]?.[mi];   // 予約毎の表示で名前を出すマス
+                              const eater = cell.eaters[0];
+                              // 名前が出るのは食事のあるマスだけ。食事の無いマスは空＝次の人を入れられる。
+                              const shown = eater;
+                              // 入退所時刻。ふだんは食事の無い空きマスに出すが、
+                              // 空きが無いとき（夕食まで食べて退所する日など）は名前と並べて出す。
+                              const timeHere = (!eater || cell.timeWithName) ? (cell.time ?? '') : '';
+                              const timeRv = !eater ? cell.timeOf : undefined;
+                              // 時刻だけのマスは塊のほうへ寄せる（名前と同居するマスは中央のまま）
+                              const timeAlign = timeHere && !eater
+                                ? (cell.timeKind === 'in' ? 'rv-tin ' : 'rv-tout ') : '';
+
+                              const dupMeal = cell.eaters.length > 1;  // 同じ部屋の同じ食事に2人＝二重予約
+                              const dupPerson = !!eater && doubleBooked.has(`${eater.name}|${iso}`);
+                              const clash = timeClash.get(`${b.name}-${rm.room}|${iso}`);  // 時刻の合わない交代
+                              const isSource = !!shown && !!drag && drag.rv.id === shown.id;
+                              const inPreview = !!preview && preview.building === b.name && preview.room === rm.room
+                                && iso >= preview.start && iso <= preview.end;
+
+                              // 塊の枠：食事のあるマスだけを囲う。隣が同じ人かどうかで辺を決めるので、
+                              // 入所日の朝や、早く退所する日の昼夕は自然に枠から欠ける。
+                              let blk = '';
+                              if (shown) {
+                                const same = (di: number, mj: number) => occAt(roomKey, di, mj)?.id === shown.id;
+                                const top = mi === 0 || !same(i, mi - 1);
+                                const bot = mi === MEAL_ROWS.length - 1 || !same(i, mi + 1);
+                                const left = i === opt.days[0] - 1 ? shown.start === iso : !same(i - 1, mi);
+                                const right = i === opt.days[opt.days.length - 1] - 1 ? shown.end === iso : !same(i + 1, mi);
+                                blk = `${top ? 'rv-t ' : ''}${bot ? 'rv-b ' : ''}${left ? 'rv-l ' : ''}${right ? 'rv-r ' : ''}`;
+                              }
+
+                              // rv-occ / rv-kari / rv-empty は白黒印刷用の目印。
+                              // 画面の淡い色は刷るとほぼ白なので、印刷側でグレーと斜線に置き換える。
+                              const base = eater
+                                ? (eater.status === '確定'
+                                    ? `rv-occ ${mr.tint} text-gray-900` : 'rv-kari bg-amber-50 text-amber-900')
+                                : 'rv-empty ' + (b.staging ? 'bg-slate-50 ' : '') + (dowBg(w) || '') + ' text-gray-300'
+                                  + (w === '日' || w === '土' ? ' rv-we' : '');
+                              const warn = dupMeal ? 'outline outline-2 outline-red-500 '
+                                : clash ? (clash.unknown
+                                    ? 'outline outline-2 outline-amber-500 bg-amber-100 '
+                                    : 'outline outline-2 outline-red-500 bg-red-100 ')
+                                : dupPerson ? 'outline outline-2 outline-red-400 bg-red-100 ' : '';
+                              const dnd = inPreview ? 'outline outline-2 outline-sky-600 bg-sky-200 ' : '';
+
+                              const oneTitle = (x: Reservation) =>
+                                `${x.name}（${x.status}）${bldLabel(b.name)}${pad2(rm.room)}号 ${x.start}〜${x.end}`
+                                + (x.inTime ? ` / 入所 ${x.inTime}` : '') + (x.outTime ? ` / 退所 ${x.outTime}` : '')
+                                + (x.soutaiIn ? ` / 入所${x.soutaiIn}` : '') + (x.soutaiOut ? ` / 退所${x.soutaiOut}` : '')
+                                + (x.note ? ` / ${x.note}` : '');
+                              const title = shown
+                                ? oneTitle(shown)
+                                  + (dupMeal ? `　※この${mr.label}に${cell.eaters.length}人が重なっています` : '')
+                                  + (dupPerson ? '　※同じ人が同じ日に別の部屋にも入っています' : '')
+                                : timeRv
+                                  ? `${oneTitle(timeRv)}　※この${mr.label}は食事なし（部屋は空き）`
+                                  : `${mdOf(iso)} ${mr.label} 空き`;
+                              const title2 = clash
+                                ? `${title}\n⚠ ${mdOf(clash.day)}：${clash.outName} さんの退所${clash.outTime || '（時刻未入力）'} より前に `
+                                  + `${clash.inName} さんが入所${clash.inTime || '（時刻未入力）'} になっています`
+                                : title;
+
+                              return (
+                                <td key={d} title={title2}
+                                  draggable={!!shown && !busy}
+                                  onDragStart={shown ? e => onDragStart(e, shown, i) : undefined}
+                                  onDragEnd={clearDrag}
+                                  onDragOver={e => onDragOver(e, b.name, rm.room, i)}
+                                  onDrop={e => onDrop(e, b.name, rm.room, i)}
+                                  onClick={() => shown ? openEdit(shown) : timeRv ? openEdit(timeRv) : openNew(b.name, rm.room, iso)}
+                                  className={`px-0 py-0 cursor-pointer hover:outline hover:outline-2 hover:outline-sky-400 ${
+                                    lab && nameMode === 'once' ? 'rv-haslabel ' : ''}${
+                                    shown ? 'rv-grab ' : ''}${isSource ? 'opacity-40 ' : ''}${timeAlign}${dnd}${warn}${blk}${base}`}>
+                                  {(() => {
+                                    // このマスに名前を出すか（食事毎は常に／予約毎は代表マスだけ）
+                                    const nameRv = shown && (nameMode === 'every' ? shown : lab?.rv) || null;
+                                    const nm = nameRv ? tightName(nameRv.name) : '';
+
+                                    if (!nm) {
+                                      if (timeHere) return <TimeText text={timeHere} />;
+                                      return shown ? '' : '・';
+                                    }
+                                    if (timeHere) {
+                                      // 名前と時刻を1マスに並べる。時刻のぶん名前を小さくして収める。
+                                      const fs = Math.max(7, Math.min(11, Math.floor((opt.dw - 30) / Math.max(1, nm.length))));
+                                      return (
+                                        <span className="rv-both">
+                                          <span className="rv-name" style={{ fontSize: fs }}>{nm}</span>
+                                          <TimeText text={timeHere} />
+                                        </span>
+                                      );
+                                    }
+                                    if (nameMode === 'once' && lab) {
+                                      // 塊の幅いっぱいを使って中央に出す（はみ出しは塊の幅で止まる）
+                                      const w = Math.max(opt.dw, lab.runLen * opt.dw - 4);
+                                      const fs = Math.max(9, Math.min(14, Math.floor(w / Math.max(1, nm.length))));
+                                      const dx = lab.offCells * opt.dw;
+                                      return <span className="rv-name rv-blockname"
+                                        style={{ width: w, fontSize: fs, transform: `translate(calc(-50% + ${dx}px), -50%)` }}>{nm}</span>;
+                                    }
+                                    return <span className="rv-name" style={{ fontSize: fontPxFor(nm, opt.dw) }}>{nm}</span>;
+                                  })()}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </Fragment>
+                    );
+                };
+
+                return (
+                  <>
+                    {realB.map((b, bi) => (
+                      <Fragment key={b.name}>
+                        {/* 前の棟の下に仮置きを1つ置き、そのあとに次の棟の日付行を出す */}
+                        {bi > 0 && stagingB && stagingRooms[bi - 1] &&
+                          roomRows(stagingB, stagingRooms[bi - 1], { bldSpan: MEAL_ROWS.length, endsGroup: true })}
+                        {bi > 0 && dateRow(`date-${b.name}`)}
+                        {sumRow(b)}
+                        {b.rooms.map((rm, ri) => roomRows(b, rm, {
+                          bldSpan: ri === 0 ? b.rooms.length * MEAL_ROWS.length : undefined,
+                          endsGroup: ri === b.rooms.length - 1,
+                        }))}
+                      </Fragment>
+                    ))}
+                    {/* 棟の間に置ききれなかった仮置きは一番下にまとめる */}
+                    {stagingB && stagingRooms.slice(Math.max(0, realB.length - 1)).map(rm =>
+                      roomRows(stagingB, rm, { bldSpan: MEAL_ROWS.length, endsGroup: true }))}
+                  </>
+                );
+              })()}
+            </tbody>
+          </table>
+  );
+
   return (
     // 上の帯とチャートの間を詰める（表を少しでも広く見せる）
     <div className="rv-print space-y-1.5">
       <style>{`
         @media print {
           /* 台帳（A3横1枚）と一覧（A4縦）は別々に刷る。押したボタンで用紙ごと切り替える。 */
-          @page { size: ${printChart ? 'A3 landscape' : 'A4 portrait'}; margin: ${printChart ? '6mm' : '10mm'}; }
+          @page { size: ${printChart ? 'A3 landscape' : printHalf ? 'A3 portrait' : 'A4 portrait'}; margin: ${printWhat === 'list' ? '10mm' : '6mm'}; }
           body * { visibility: hidden !important; }
           .rv-print, .rv-print * { visibility: visible !important; }
           .rv-print { position: absolute; left: 0; top: 0; width: 100%; }
@@ -1038,7 +1342,14 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
           /* 画面用の行間は紙では無駄になるので詰める */
           .rv-print > * + * { margin-top: 2px !important; }
           /* 押していないほうは紙に出さない */
-          ${printChart ? '.rv-list' : '.rv-chart'} { display: none !important; }
+          ${printChart ? '.rv-list, .rv-halves' : printHalf ? '.rv-list, .rv-chart, .rv-printhead' : '.rv-chart, .rv-halves'} { display: none !important; }
+
+          /* 半月ずつ（A3縦）。1枚に半月、前半のあと改ページ。 */
+          .rv-halves { display: block !important; }
+          .rv-half { break-after: page; page-break-after: always; }
+          .rv-half:last-child { break-after: auto; page-break-after: auto; }
+          .rv-half .rv-halftable { zoom: ${halfZoom}; }
+          .rv-half .rv-table { width: ${halfTableW}px !important; }
 
           /* 表だけを1枚に収める。ズームなので行が紙の途中で切れない。 */
           .rv-chart { zoom: ${printZoom}; }
@@ -1156,7 +1467,7 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
       `}</style>
 
       {/* 紙に出るときだけの見出し。貼り出したときに何の表か分かるようにする。 */}
-      <div className="hidden print:block mb-1">
+      <div className="rv-printhead hidden print:block mb-1">
         {printChart ? (
           <>
             <span className="text-base font-bold">
@@ -1187,6 +1498,8 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
           🗑 削除履歴
         </button>
         <button onClick={() => doPrint('chart')} className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 一覧表印刷</button>
+        <button onClick={() => doPrint('half')} title="1〜15日と16日〜をA3縦2枚に分けて刷ります（両面印刷で表裏）。1か月を1枚に刷るより文字が約1.5倍になります。"
+          className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 一覧表印刷（半月ずつ）</button>
         <button onClick={() => doPrint('list')} className="bg-sky-500 text-white rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-sky-600">🖨 予約リスト印刷</button>
         {/* 入浴・洗濯管理表。日曜はじまりの1週間ぶんを Excel で落とす。 */}
         <span className="inline-flex items-center gap-1 rounded-lg bg-teal-50 border border-teal-200 px-2 py-1"
@@ -1538,265 +1851,32 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
           {/* 右端パネルが出ている間は、表の右に同じ幅の余白を足す。
               表が画面幅にちょうど収まっているときでも横にずらせるようにするため。 */}
           <div className="flex w-max">
-          <table ref={chartRef} className="rv-table text-[11px]" style={{ width: fixedW + dayW * dates.length }}>
-            <colgroup>
-              <col style={{ width: OV_W.bld }} />
-              <col style={{ width: OV_W.room }} />
-              <col style={{ width: OV_W.meal }} />
-              {dates.map(d => <col key={d} style={{ width: dayW }} />)}
-            </colgroup>
-            <thead>
-              <tr>
-                {/* すみれの上の日付行と同じく「日付」（2026-10-30 現場の指定。以前は「部屋」「食」） */}
-                <th colSpan={3} style={{ left: 0 }} className="rv-fix bg-gray-50 px-1 py-1 text-gray-500 font-semibold sticky top-0">日付</th>
-                {dates.map(d => {
-                  const w = dowOf(year, month, d);
-                  const isToday = isoOf(year, month, d) === today;
-                  return (
-                    <th key={d} className={`rv-dayhead ${w === '日' || w === '土' ? 'rv-we ' : ''}px-0.5 py-1 font-semibold sticky top-0 z-10 print:static ${dowColor(w)} ${isToday ? 'bg-emerald-100' : dowBg(w) || 'bg-gray-50'}`}>
-                      <div>{d}</div><div className="text-[9px] font-normal">{w}</div>
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody>
-              {(() => {
-                /**
-                 * 並び順（2026-09-22 現場の結論）
-                 *   日付 → さくら計 → さくら → キャンセル待ち01 → 日付 → すみれ計 → すみれ → キャンセル待ち02
-                 *   （キャンセル待ち＝シート上の「仮置き」）
-                 * ・日付行を棟の間にも入れる（下のほうで日付を見失わないように）
-                 * ・仮置きを棟の間にも置く（入れ替えのとき遠くまで運ばなくてよいように）
-                 * ・棟の合計は日付行のすぐ下。一番下に置くと日付と見間違えるため。
-                 */
-                const realB = buildings.filter(b => !b.staging);
-                const stagingB = buildings.find(b => b.staging);
-                const stagingRooms = stagingB?.rooms ?? [];
-
-                const bldTh = (name: string, staging: boolean, span: number) => (
-                  <th rowSpan={span} style={{ left: 0 }}
-                    className={`rv-fix px-1 py-1 text-[10px] font-bold ${
-                      staging ? 'bg-slate-200 text-slate-700'
-                        : name === 'さくら' ? 'bg-rose-50 text-rose-700' : 'bg-purple-50 text-purple-700'}`}>{name}</th>
-                );
-
-                /**
-                 * 棟の間にも入れる日付行。見出しと同じ並びだが、こちらは動かない普通の行。
-                 * 見出し（さくらの上）と同じく、日付の下に曜日も出す（2026-10-30 現場の指定）。
-                 */
-                const dateRow = (key: string) => (
-                  <tr key={key} className="rv-daterow">
-                    <th colSpan={3} style={{ left: 0 }}
-                      className="rv-fix bg-gray-100 px-1 py-1 text-[10px] text-gray-500 font-semibold">日付</th>
-                    {dates.map(d => {
-                      const w = dowOf(year, month, d);
-                      const isToday = isoOf(year, month, d) === today;
-                      return (
-                        <th key={d} className={`rv-dayhead ${w === '日' || w === '土' ? 'rv-we ' : ''}px-0.5 py-0.5 text-[10px] font-semibold ${
-                          dowColor(w)} ${isToday ? 'bg-emerald-100' : dowBg(w) || 'bg-gray-100'}`}>
-                          <div>{d}</div><div className="text-[9px] font-normal">{w}</div>
-                        </th>
-                      );
-                    })}
-                  </tr>
-                );
-
-                /** 棟ごとの利用者数。日付行のすぐ下に置く。 */
-                const sumRow = (b: { name: string; rooms: Room[] }) => (
-                  <tr key={`sum-${b.name}`} className="rv-sum">
-                    <th colSpan={3} style={{ left: 0 }}
-                      className={`rv-fix px-1 py-1 text-[10px] font-bold ${
-                        b.name === 'さくら' ? 'bg-rose-100 text-rose-800' : 'bg-purple-100 text-purple-800'}`}>
-                      {b.name} 計
-                    </th>
-                    {dates.map(d => {
-                      const c = (countsPerBuilding.get(b.name) ?? [])[d - 1] ?? 0;
-                      const w = dowOf(year, month, d);
-                      const full = c >= b.rooms.filter(r => !r.disabled).length;
-                      return (
-                        <td key={d} title={`${mdOf(isoOf(year, month, d))} ${b.name} ${c}名`}
-                          className={`px-0.5 py-1 text-[11px] font-bold ${dowBg(w) || 'bg-gray-50'} ${
-                            !c ? 'text-gray-300' : full ? 'text-red-600' : 'text-emerald-700'}`}>
-                          {c || ''}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-
-                /** 1部屋ぶん（朝昼夕の3行）。棟のどこに置いても同じように描けるように切り出してある。 */
-                const roomRows = (
-                  b: { name: string; staging: boolean },
-                  rm: Room,
-                  o: { bldSpan?: number; endsGroup?: boolean },
-                ) => {
-                    const roomKey = `${b.name}-${rm.room}`;
-                    const cells = mealGrid.get(roomKey) ?? [];
-                    return (
-                      <Fragment key={roomKey}>
-                        {MEAL_ROWS.map((mr, mi) => (
-                          <tr key={mr.key}
-                            className={`rv-mealrow ${mi === MEAL_ROWS.length - 1 ? 'rv-roomend' : ''} ${
-                              mi === MEAL_ROWS.length - 1 && o.endsGroup ? 'rv-bldend' : ''}`}>
-                            {/* キャンセル待ちは「キャンセル待ち 01」を棟と部屋の2列ぶんで出す
-                                （26px幅の棟の列だけでは7文字が縦に収まらず、行が伸びてしまうため） */}
-                            {o.bldSpan && mi === 0 && b.staging && (
-                              <th rowSpan={o.bldSpan} colSpan={2} style={{ left: 0 }}
-                                className="rv-fix rv-roomend px-0.5 py-1 text-[10px] leading-tight font-bold bg-slate-200 text-slate-700">
-                                キャンセル<br />待ち {pad2(rm.room)}
-                              </th>
-                            )}
-                            {o.bldSpan && mi === 0 && !b.staging && bldTh(b.name, b.staging, o.bldSpan)}
-                            {mi === 0 && !(o.bldSpan && b.staging) && (
-                              <th rowSpan={MEAL_ROWS.length} style={{ left: OV_W.bld }}
-                                className={`rv-fix px-1 py-1 font-bold rv-roomend ${
-                                  rm.disabled ? 'bg-gray-100 text-gray-300'
-                                    : rm.staging ? 'bg-slate-100 text-slate-600' : 'bg-white text-gray-600'}`}>{pad2(rm.room)}</th>
-                            )}
-                            <td style={{ left: OV_W.bld + OV_W.room }}
-                              className="rv-fix px-0.5 py-0 text-[10px] text-gray-500 bg-gray-50">{mr.label}</td>
-
-                            {dates.map(d => {
-                              const i = d - 1;                       // マス目は月ぜんぶぶんあるので、日から引く
-                              const iso = isoOf(year, month, d);
-                              const w = dowOf(year, month, d);
-                              const cell = cells[i]?.[mi] ?? { eaters: [] as Reservation[] };
-                              const eater = cell.eaters[0];
-                              // 名前が出るのは食事のあるマスだけ。食事の無いマスは空＝次の人を入れられる。
-                              const shown = eater;
-                              // 入退所時刻。ふだんは食事の無い空きマスに出すが、
-                              // 空きが無いとき（夕食まで食べて退所する日など）は名前と並べて出す。
-                              const timeHere = (!eater || cell.timeWithName) ? (cell.time ?? '') : '';
-                              const timeRv = !eater ? cell.timeOf : undefined;
-                              // 時刻だけのマスは塊のほうへ寄せる（名前と同居するマスは中央のまま）
-                              const timeAlign = timeHere && !eater
-                                ? (cell.timeKind === 'in' ? 'rv-tin ' : 'rv-tout ') : '';
-
-                              const dupMeal = cell.eaters.length > 1;  // 同じ部屋の同じ食事に2人＝二重予約
-                              const dupPerson = !!eater && doubleBooked.has(`${eater.name}|${iso}`);
-                              const clash = timeClash.get(`${b.name}-${rm.room}|${iso}`);  // 時刻の合わない交代
-                              const isSource = !!shown && !!drag && drag.rv.id === shown.id;
-                              const inPreview = !!preview && preview.building === b.name && preview.room === rm.room
-                                && iso >= preview.start && iso <= preview.end;
-
-                              // 塊の枠：食事のあるマスだけを囲う。隣が同じ人かどうかで辺を決めるので、
-                              // 入所日の朝や、早く退所する日の昼夕は自然に枠から欠ける。
-                              let blk = '';
-                              if (shown) {
-                                const same = (di: number, mj: number) => occAt(roomKey, di, mj)?.id === shown.id;
-                                const top = mi === 0 || !same(i, mi - 1);
-                                const bot = mi === MEAL_ROWS.length - 1 || !same(i, mi + 1);
-                                const left = i === 0 ? shown.start === iso : !same(i - 1, mi);
-                                const right = i === daysInMonth - 1 ? shown.end === iso : !same(i + 1, mi);
-                                blk = `${top ? 'rv-t ' : ''}${bot ? 'rv-b ' : ''}${left ? 'rv-l ' : ''}${right ? 'rv-r ' : ''}`;
-                              }
-
-                              // rv-occ / rv-kari / rv-empty は白黒印刷用の目印。
-                              // 画面の淡い色は刷るとほぼ白なので、印刷側でグレーと斜線に置き換える。
-                              const base = eater
-                                ? (eater.status === '確定'
-                                    ? `rv-occ ${mr.tint} text-gray-900` : 'rv-kari bg-amber-50 text-amber-900')
-                                : 'rv-empty ' + (b.staging ? 'bg-slate-50 ' : '') + (dowBg(w) || '') + ' text-gray-300'
-                                  + (w === '日' || w === '土' ? ' rv-we' : '');
-                              const warn = dupMeal ? 'outline outline-2 outline-red-500 '
-                                : clash ? (clash.unknown
-                                    ? 'outline outline-2 outline-amber-500 bg-amber-100 '
-                                    : 'outline outline-2 outline-red-500 bg-red-100 ')
-                                : dupPerson ? 'outline outline-2 outline-red-400 bg-red-100 ' : '';
-                              const dnd = inPreview ? 'outline outline-2 outline-sky-600 bg-sky-200 ' : '';
-
-                              const oneTitle = (x: Reservation) =>
-                                `${x.name}（${x.status}）${bldLabel(b.name)}${pad2(rm.room)}号 ${x.start}〜${x.end}`
-                                + (x.inTime ? ` / 入所 ${x.inTime}` : '') + (x.outTime ? ` / 退所 ${x.outTime}` : '')
-                                + (x.soutaiIn ? ` / 入所${x.soutaiIn}` : '') + (x.soutaiOut ? ` / 退所${x.soutaiOut}` : '')
-                                + (x.note ? ` / ${x.note}` : '');
-                              const title = shown
-                                ? oneTitle(shown)
-                                  + (dupMeal ? `　※この${mr.label}に${cell.eaters.length}人が重なっています` : '')
-                                  + (dupPerson ? '　※同じ人が同じ日に別の部屋にも入っています' : '')
-                                : timeRv
-                                  ? `${oneTitle(timeRv)}　※この${mr.label}は食事なし（部屋は空き）`
-                                  : `${mdOf(iso)} ${mr.label} 空き`;
-                              const title2 = clash
-                                ? `${title}\n⚠ ${mdOf(clash.day)}：${clash.outName} さんの退所${clash.outTime || '（時刻未入力）'} より前に `
-                                  + `${clash.inName} さんが入所${clash.inTime || '（時刻未入力）'} になっています`
-                                : title;
-
-                              return (
-                                <td key={d} title={title2}
-                                  draggable={!!shown && !busy}
-                                  onDragStart={shown ? e => onDragStart(e, shown, i) : undefined}
-                                  onDragEnd={clearDrag}
-                                  onDragOver={e => onDragOver(e, b.name, rm.room, i)}
-                                  onDrop={e => onDrop(e, b.name, rm.room, i)}
-                                  onClick={() => shown ? openEdit(shown) : timeRv ? openEdit(timeRv) : openNew(b.name, rm.room, iso)}
-                                  className={`px-0 py-0 cursor-pointer hover:outline hover:outline-2 hover:outline-sky-400 ${
-                                    cell.label && nameMode === 'once' ? 'rv-haslabel ' : ''}${
-                                    shown ? 'rv-grab ' : ''}${isSource ? 'opacity-40 ' : ''}${timeAlign}${dnd}${warn}${blk}${base}`}>
-                                  {(() => {
-                                    // このマスに名前を出すか（食事毎は常に／予約毎は代表マスだけ）
-                                    const nameRv = shown && (nameMode === 'every' ? shown : cell.label?.rv) || null;
-                                    const nm = nameRv ? tightName(nameRv.name) : '';
-
-                                    if (!nm) {
-                                      if (timeHere) return <TimeText text={timeHere} />;
-                                      return shown ? '' : '・';
-                                    }
-                                    if (timeHere) {
-                                      // 名前と時刻を1マスに並べる。時刻のぶん名前を小さくして収める。
-                                      const fs = Math.max(7, Math.min(11, Math.floor((dayW - 30) / Math.max(1, nm.length))));
-                                      return (
-                                        <span className="rv-both">
-                                          <span className="rv-name" style={{ fontSize: fs }}>{nm}</span>
-                                          <TimeText text={timeHere} />
-                                        </span>
-                                      );
-                                    }
-                                    if (nameMode === 'once' && cell.label) {
-                                      // 塊の幅いっぱいを使って中央に出す（はみ出しは塊の幅で止まる）
-                                      const w = Math.max(dayW, cell.label.runLen * dayW - 4);
-                                      const fs = Math.max(9, Math.min(14, Math.floor(w / Math.max(1, nm.length))));
-                                      const dx = cell.label.offCells * dayW;
-                                      return <span className="rv-name rv-blockname"
-                                        style={{ width: w, fontSize: fs, transform: `translate(calc(-50% + ${dx}px), -50%)` }}>{nm}</span>;
-                                    }
-                                    return <span className="rv-name" style={{ fontSize: fontPxFor(nm, dayW) }}>{nm}</span>;
-                                  })()}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))}
-                      </Fragment>
-                    );
-                };
-
-                return (
-                  <>
-                    {realB.map((b, bi) => (
-                      <Fragment key={b.name}>
-                        {/* 前の棟の下に仮置きを1つ置き、そのあとに次の棟の日付行を出す */}
-                        {bi > 0 && stagingB && stagingRooms[bi - 1] &&
-                          roomRows(stagingB, stagingRooms[bi - 1], { bldSpan: MEAL_ROWS.length, endsGroup: true })}
-                        {bi > 0 && dateRow(`date-${b.name}`)}
-                        {sumRow(b)}
-                        {b.rooms.map((rm, ri) => roomRows(b, rm, {
-                          bldSpan: ri === 0 ? b.rooms.length * MEAL_ROWS.length : undefined,
-                          endsGroup: ri === b.rooms.length - 1,
-                        }))}
-                      </Fragment>
-                    ))}
-                    {/* 棟の間に置ききれなかった仮置きは一番下にまとめる */}
-                    {stagingB && stagingRooms.slice(Math.max(0, realB.length - 1)).map(rm =>
-                      roomRows(stagingB, rm, { bldSpan: MEAL_ROWS.length, endsGroup: true }))}
-                  </>
-                );
-              })()}
-            </tbody>
-          </table>
+          {chartTable({ days: dates, dw: dayW, labels: labelGrids.full, main: true })}
           {form && <div className="rv-noprint shrink-0" style={{ width: PANEL_W }} aria-hidden />}
           </div>
+        </div>
+      )}
+
+      {/* 半月ずつの印刷（A3縦2枚）。押したときだけ組み立てる。画面には出さない。 */}
+      {printHalf && !loading && (
+        <div className="rv-halves hidden">
+          {halves.map(h => (
+            <div key={h.key} className="rv-half">
+              <div className="mb-1">
+                <span className="text-base font-bold">
+                  ネオライフサポート　ショートステイ　予約台帳　{year}年{month}月（{h.label} {h.days[0]}日〜{h.days[h.days.length - 1]}日）
+                </span>
+                <span className="ml-4 text-[10px] font-normal text-gray-600">
+                  <span className="rv-lg rv-lg-occ" /> 確定 {rows.filter(r => r.status === '確定').length}件
+                  　<span className="rv-lg rv-lg-kari" /> 仮予約 {rows.filter(r => r.status === '仮予約').length}件
+                  {occupancy && `　稼働率 ${occupancy.pct}%`}　当月利用者数 {userCount}名　印刷 {today}
+                </span>
+              </div>
+              <div className="rv-halftable">
+                {chartTable({ days: h.days, dw: halfDW, labels: h.labels })}
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
