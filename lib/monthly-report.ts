@@ -80,8 +80,13 @@ export async function buildMonthlyReport(ym: string): Promise<MonthlyReport> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'グラン悠遊 ショート予約台帳';
   const used = new Set<string>();
-  const pageSetup: any = { orientation: T.page.orientation, paperSize: T.page.paperSize, margins: T.page.margins };
-  if (T.page.scale) pageSetup.scale = T.page.scale;
+  // ⚠️ 型（monthly.json）は原紙から取り出したあと、行の高さを 30pt→45pt（60ピクセル）に広げ、
+  //    3行目の文言を「当事業所での」に直してある（2026-11-30 現場の指定）。行を広げたぶん1枚に収まらないので、
+  //    1人1枚になるよう「1ページに合わせて印刷」にする。原紙から作り直したときは、この2つもやり直すこと。
+  const pageSetup: any = {
+    orientation: T.page.orientation, paperSize: T.page.paperSize, margins: T.page.margins,
+    fitToPage: true, fitToWidth: 1, fitToHeight: 1,
+  };
 
   for (const p of people) {
     const ws = wb.addWorksheet(sheetNameOf(p.name, used), { pageSetup });
