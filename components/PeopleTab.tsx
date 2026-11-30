@@ -9,6 +9,7 @@
 
 import { useMemo, useState } from 'react';
 import type { Person } from './ReserveApp';
+import BirthInput from './BirthInput';
 import { MED_INTERNAL, MED_EYE, formatMeds, type MedKey } from '@/lib/meds';
 
 interface Draft { birth: string; kaigo: string; jigyosho: string; caremane: string; meds: MedKey[]; note: string }
@@ -18,6 +19,13 @@ const draftOf = (p: Partial<Person>): Draft => ({
   meds: p.meds ?? [], note: p.note ?? '',
 });
 /** 生年月日から今日の年齢。 */
+/** 'YYYY-MM' を前後に動かす。 */
+function shiftYm(ym: string, delta: number): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(ym);
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1 + delta, 1) : new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
 function ageOf(birth?: string): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birth ?? '');
   if (!m) return null;
@@ -124,11 +132,11 @@ export default function PeopleTab({ people, onSaved }: {
             </div>
             {/* 基本情報（服薬管理の上。2026-11-30 現場の指定） */}
             <div className="grid grid-cols-2 gap-x-3 gap-y-2">
-              <label className="text-xs text-gray-600 space-y-1">
+              <div className="text-xs text-gray-600 space-y-1 col-span-2">
                 <span className="font-semibold block">生年月日{ageOf(f.birth) !== null && <span className="ml-1 font-normal text-gray-500">（{ageOf(f.birth)}歳）</span>}</span>
-                <input type="date" value={f.birth} onChange={e => setF({ ...f, birth: e.target.value })}
-                  className="w-full border border-gray-200 rounded-md px-2 py-1.5 text-sm" />
-              </label>
+                {/* 西暦・和暦を選べる。人を切り替えたら作り直す（key） */}
+                <BirthInput key={editing} initial={f.birth} onChange={v => setF(d => ({ ...d, birth: v }))} />
+              </div>
               <label className="text-xs text-gray-600 space-y-1">
                 <span className="font-semibold block">要介護度</span>
                 <select value={f.kaigo} onChange={e => setF({ ...f, kaigo: e.target.value })}
@@ -178,8 +186,13 @@ export default function PeopleTab({ people, onSaved }: {
           <span className="inline-flex items-center gap-1 rounded-lg bg-violet-50 border border-violet-200 px-2 py-1"
             title="選んだ月に利用した方の人数分のシートを、あいうえお順に1つのExcelに作ります。基本情報（事業所・ケアマネ・氏名・生年月日・要介護度、利用日は「実績参照」）が入ります。">
             <span className="text-xs font-semibold text-violet-800">📄 月間報告書</span>
+            {/* ◀ ▶ で前後の月へ（2026-11-30 現場の指定） */}
+            <button type="button" onClick={() => setRepYm(shiftYm(repYm, -1))} aria-label="前の月"
+              className="px-1.5 py-0.5 rounded bg-white border border-violet-300 text-violet-700 text-xs font-bold hover:bg-violet-100">◀</button>
             <input type="month" value={repYm} onChange={e => setRepYm(e.target.value)}
               className="border border-violet-300 rounded px-1 py-0.5 text-xs bg-white" />
+            <button type="button" onClick={() => setRepYm(shiftYm(repYm, 1))} aria-label="次の月"
+              className="px-1.5 py-0.5 rounded bg-white border border-violet-300 text-violet-700 text-xs font-bold hover:bg-violet-100">▶</button>
             <button onClick={downloadReport} disabled={repBusy || !repYm}
               className="bg-violet-600 text-white rounded px-2 py-1 text-xs font-bold hover:bg-violet-700 disabled:opacity-40">
               {repBusy ? '作成中…' : 'Excelを作る'}
