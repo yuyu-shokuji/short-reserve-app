@@ -1,9 +1,9 @@
 // ショートステイ 月間報告書（居宅のケアマネさんへの報告）を、その月の利用者の人数分つくる。
 //
-// 様式は現場の「ショートステイ　月間報告書.xlsx」の「原紙」シートをそのまま型にしてある
-// （lib/record-templates/monthly.json。作り直すときは
-//   python scripts/extract-template.py <xlsx> 1 31 11 lib/record-templates/monthly.json 原紙）。
-// 1人1シート。入れるのは「基本情報」の欄だけ（日常生活動作・利用中の様子・特記事項・記載者は人が書く）。
+// 様式は現場の「ショートステイ　月間報告書.xlsx」の「原紙」「見本」シートを型にしてある
+// （lib/record-templates/monthly.json・monthly-sample.json。作り直し方と手直しの中身は
+//   scripts/adjust-monthly-template.mjs の先頭に書いてある）。
+// 1枚目は「見本」（書き方の例。そのまま）、2枚目から1人1シート。入れるのは「基本情報」の欄だけ（日常生活動作・利用中の様子・特記事項・記載者は人が書く）。
 //   タイトル … 「2027年　1月　月間報告書」
 //   居宅介護支援事業者名・担当ケアマネジャー・生年月日・要介護度 … 利用者の情報（ショート_名）
 //   利用者名 … 「氏名　様」
@@ -15,6 +15,7 @@ import ExcelJS from 'exceljs';
 import { readSheets, SHEET } from './sheets';
 import { getShortRoster, nameKey } from './meal-roster';
 import tpl from './record-templates/monthly.json';
+import sampleTpl from './record-templates/monthly-sample.json';
 
 interface Template {
   rows: number; cols: number;
@@ -25,6 +26,20 @@ interface Template {
   page: any;
 }
 const T = tpl as unknown as Template;
+const SAMPLE = sampleTpl as unknown as Template;
+
+/** 型を1枚ぶん敷く（行の高さ・セル・結合）。 */
+function stamp(ws: ExcelJS.Worksheet, t: Template) {
+  if (t.defaultRowHeight) ws.properties.defaultRowHeight = t.defaultRowHeight;
+  for (const [c, w] of Object.entries(t.colWidths)) ws.getColumn(Number(c)).width = w;
+  for (const [r, h] of Object.entries(t.rowHeights)) ws.getRow(Number(r)).height = h;
+  for (const cl of t.cells) {
+    const c = ws.getCell(cl.r, cl.c);
+    if (cl.v !== undefined) c.value = cl.v as any;
+    if (cl.s !== undefined) c.style = { ...(t.styles[cl.s] as any) };
+  }
+  for (const [r1, c1, r2, c2] of t.merges) ws.mergeCells(r1, c1, r2, c2);
+}
 
 /** 差し替えるマス（行, 列）。原紙の位置のまま。 */
 const AT = {
@@ -80,25 +95,22 @@ export async function buildMonthlyReport(ym: string): Promise<MonthlyReport> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'グラン悠遊 ショート予約台帳';
   const used = new Set<string>();
-  // ⚠️ 型（monthly.json）は原紙から取り出したあと、行の高さを 30pt→45pt（60ピクセル）に広げ、
-  //    3行目の文言を「当事業所での」に直してある（2026-11-30 現場の指定）。行を広げたぶん1枚に収まらないので、
-  //    1人1枚になるよう「1ページに合わせて印刷」にする。原紙から作り直したときは、この2つもやり直すこと。
+  // ⚠️ 型は行の高さを 30pt→45pt（60ピクセル）に広げてある（scripts/adjust-monthly-template.mjs）。
+  //    広げたぶん元の大きさでは1枚に収まらないので、1人1枚になるよう「1ページに合わせて印刷」にする。
   const pageSetup: any = {
     orientation: T.page.orientation, paperSize: T.page.paperSize, margins: T.page.margins,
     fitToPage: true, fitToWidth: 1, fitToHeight: 1,
   };
 
+  // 1枚目は見本（2026-11-30 現場の指定。書き方の例として残す）。中身は原紙の見本のまま。
+  const sample = wb.addWorksheet(sheetNameOf('見本', used), { pageSetup });
+  stamp(sample, SAMPLE);
+  const sb = sample.getCell(AT.birth[0], AT.birth[1]);
+  if (typeof sb.value === 'number') sb.numFmt = 'yyyy"年"m"月"d"日"';   // 見本の生年月日は日付の数字のまま入っている
+
   for (const p of people) {
     const ws = wb.addWorksheet(sheetNameOf(p.name, used), { pageSetup });
-    if (T.defaultRowHeight) ws.properties.defaultRowHeight = T.defaultRowHeight;
-    for (const [c, w] of Object.entries(T.colWidths)) ws.getColumn(Number(c)).width = w;
-    for (const [r, h] of Object.entries(T.rowHeights)) ws.getRow(Number(r)).height = h;
-    for (const cl of T.cells) {
-      const c = ws.getCell(cl.r, cl.c);
-      if (cl.v !== undefined) c.value = cl.v as any;
-      if (cl.s !== undefined) c.style = { ...(T.styles[cl.s] as any) };
-    }
-    for (const [r1, c1, r2, c2] of T.merges) ws.mergeCells(r1, c1, r2, c2);
+    stamp(ws, T);
 
     const who = info.get(nameKey(p.name));
     const put = ([r, c]: readonly [number, number], v: any) => { ws.getCell(r, c).value = v === '' ? null : v; };
