@@ -176,7 +176,7 @@ export default function PeopleTab({ people, onSaved }: {
           <span className="text-xs text-gray-500 tabular-nums">{people.length}名（食事管理アプリのショート名簿）</span>
           {/* 月間報告書：選んだ月に予約が入っている人の数だけ、基本情報を入れたシートを作る（2026-11-30 現場の要望） */}
           <span className="inline-flex items-center gap-1 rounded-lg bg-violet-50 border border-violet-200 px-2 py-1"
-            title="選んだ月に利用した方の人数分、基本情報（事業所・ケアマネ・氏名・生年月日・利用日・要介護度）を入れた月間報告書を Excel で作ります。">
+            title="選んだ月に利用した方の人数分のシートを、あいうえお順に1つのExcelに作ります。基本情報（事業所・ケアマネ・氏名・生年月日・要介護度、利用日は「実績参照」）が入ります。">
             <span className="text-xs font-semibold text-violet-800">📄 月間報告書</span>
             <input type="month" value={repYm} onChange={e => setRepYm(e.target.value)}
               className="border border-violet-300 rounded px-1 py-0.5 text-xs bg-white" />

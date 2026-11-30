@@ -7,8 +7,9 @@
 //   タイトル … 「2027年　1月　月間報告書」
 //   居宅介護支援事業者名・担当ケアマネジャー・生年月日・要介護度 … 利用者の情報（ショート_名）
 //   利用者名 … 「氏名　様」
-//   利用日 … その月の予約から（例「1/3〜1/12、1/20〜1/25」）
-// 対象はその月に予約が入っている人（当月利用者数と同じ数え方＝キャンセル待ちは除く、確定・仮予約とも）。
+//   利用日 … 「実績参照」（2026-11-30 現場の指定。日付は実績表を見てもらう）
+// 1つのブックに、その月に予約が入っている人（当月利用者数と同じ数え方＝キャンセル待ちは除く、
+// 確定・仮予約とも）の数だけシートを、あいうえお順（ふりがな）に並べる。
 
 import ExcelJS from 'exceljs';
 import { readSheets, SHEET } from './sheets';
@@ -32,27 +33,6 @@ const AT = {
 } as const;
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
-const md = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
-const nextDay = (iso: string) => {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
-};
-
-/** その月の利用日を「1/3〜1/12、1/20〜1/25」の形に。続いている予約（部屋替えなど）は1つにまとめる。 */
-function daysLabel(spans: { start: string; end: string }[], first: string, last: string): string {
-  const cut = spans
-    .map(s => ({ start: s.start < first ? first : s.start, end: s.end > last ? last : s.end }))
-    .filter(s => s.start <= s.end)
-    .sort((a, b) => a.start.localeCompare(b.start));
-  const merged: { start: string; end: string }[] = [];
-  for (const s of cut) {
-    const p = merged[merged.length - 1];
-    if (p && s.start <= nextDay(p.end)) { if (s.end > p.end) p.end = s.end; }
-    else merged.push({ ...s });
-  }
-  return merged.map(s => (s.start === s.end ? md(s.start) : `${md(s.start)}〜${md(s.end)}`)).join('、');
-}
-
 /** シート名に使えない文字を除いて31文字に（Excel の決まり）。同じ名前は番号を付けて分ける。 */
 function sheetNameOf(name: string, used: Set<string>): string {
   const base = name.replace(/[\\/?*[\]:]/g, '').slice(0, 28) || '利用者';
@@ -121,7 +101,7 @@ export async function buildMonthlyReport(ym: string): Promise<MonthlyReport> {
     put(AT.jigyosho, who?.jigyosho ?? '');
     put(AT.caremane, who?.caremane ? `${who.caremane}　様` : '');
     put(AT.name, `${p.name}　様`);
-    put(AT.days, daysLabel(p.spans, first, last));
+    put(AT.days, '実績参照');
     put(AT.kaigo, who?.kaigo ?? '');
     const bm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(who?.birth ?? '');
     if (bm) {
