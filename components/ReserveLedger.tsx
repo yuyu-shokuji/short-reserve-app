@@ -684,6 +684,35 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
 
   const patch = (p: Partial<FormState>) => setForm(f => (f ? { ...f, ...p } : f));
 
+  /**
+   * 食事管理アプリへの書き出し結果を、お知らせの行に足す文。
+   * 予約は保存できていても、締切（今日から2日後より前）の日は書き出さないので、それをはっきり知らせる。
+   */
+  const mealNote = (meal: any, name?: string): string => {
+    if (!meal || meal.skipped) return '';
+    if (meal.error) return `　⚠ 食事管理アプリへの反映に失敗しました（${meal.error}）。「🍽 食事管理へ反映」でやり直してください`;
+    const parts: string[] = [];
+    if (meal.warnings?.length) {
+      const days = [...new Set((meal.warnings as { day: string }[]).map(w => mdOf(w.day)))].join('・');
+      parts.push(`⚠ 締切を過ぎた日（${days}）は食事管理アプリに反映していません。食事管理アプリで直してください`);
+    }
+    if (name && meal.unknownNames?.includes(name)) parts.push('※食事管理アプリのショート名簿に無い名前です');
+    if (!parts.length && meal.months?.some((m: any) => m.changed > 0)) parts.push('（食事管理アプリへ反映ずみ）');
+    return parts.length ? '　' + parts.join('　') : '';
+  };
+
+  /** 手動の書き出し（自動で失敗したときのやり直し・初回用）。 */
+  const syncMealsNow = async () => {
+    setBusy(true); setMsg('');
+    try {
+      const j = await (await fetch('/api/meal-sync', { method: 'POST' })).json();
+      if (j.error) throw new Error(j.error);
+      if (j.skipped) { setMsg(`ℹ ${j.skipped}`); return; }
+      const n = (j.months ?? []).reduce((a: number, m: any) => a + m.changed, 0);
+      setMsg(`🍽 食事管理アプリへ反映しました（${(j.months ?? []).map((m: any) => m.ym).join('・') || '対象の月なし'}：${n}部屋日を更新）${mealNote({ ...j, months: [] })}`);
+    } catch (e: any) { setMsg(`⚠ 食事管理アプリへの反映に失敗：${e.message}`); } finally { setBusy(false); }
+  };
+
   const doSave = async (force = false) => {
     if (!form) return;
     // 送迎なしはあり得ない。以前「なし」で入れた予約は、直すときに選んでもらう。
@@ -702,9 +731,10 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
       if (!res.ok) throw new Error(j.error ?? '保存エラー');
       if (j.conflict) { setConflicts(j.conflicts); return; }
       const label = `${form.name} さん（${bldLabel(form.building)}${pad2(form.room)}号 ${form.start}〜${form.end}・${form.status}）`;
+      const savedName = form.name.trim();
       setConflicts(null); setForm(null);
       await load(true);
-      setMsg(`✓ ${label} を保存しました`);
+      setMsg(`✓ ${label} を保存しました${mealNote(j.meal, savedName)}`);
     } catch (e: any) { setMsg(`⚠ ${e.message}`); } finally { setBusy(false); }
   };
 
@@ -722,7 +752,7 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
       setForm(null); setConflicts(null);
       setLastDelete(j.removed ?? null);   // 取り消せるように消した中身を覚えておく
       await load(true);
-      setMsg(`✓ ${j.removed?.name ?? ''} さんの予約を削除しました（取り消せます）`);
+      setMsg(`✓ ${j.removed?.name ?? ''} さんの予約を削除しました（取り消せます）${mealNote(j.meal)}`);
     } catch (e: any) { setMsg(`⚠ ${e.message}`); } finally { setBusy(false); }
   };
 
@@ -760,7 +790,7 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
       if (!entry) setLastDelete(null);
       await load(true);
       if (trashOpen) await loadTrash();
-      setMsg(`↩ ${rv.name} さん（${bldLabel(rv.building)}${pad2(rv.room)}号 ${mdOf(rv.start)}〜${mdOf(rv.end)}）の削除を取り消しました`);
+      setMsg(`↩ ${rv.name} さん（${bldLabel(rv.building)}${pad2(rv.room)}号 ${mdOf(rv.start)}〜${mdOf(rv.end)}）の削除を取り消しました${mealNote(j.meal)}`);
     } catch (e: any) { setMsg(`⚠ ${e.message}`); } finally { setBusy(false); }
   };
 
@@ -799,9 +829,9 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
       setLastMove(opts?.undo ? null
         : { id: rv.id, name: rv.name, building: rv.building, room: rv.room, start: rv.start, end: rv.end });
       await load(true);
-      setMsg(opts?.undo
+      setMsg((opts?.undo
         ? `↩ ${rv.name} さんを ${bldLabel(building)}${pad2(room)}号 ${mdOf(start)}〜${mdOf(end)} に戻しました`
-        : `✓ ${rv.name} さんを ${bldLabel(building)}${pad2(room)}号 ${mdOf(start)}〜${mdOf(end)} へ移しました`);
+        : `✓ ${rv.name} さんを ${bldLabel(building)}${pad2(room)}号 ${mdOf(start)}〜${mdOf(end)} へ移しました`) + mealNote(j.meal));
     } catch (e: any) { setMsg(`⚠ ${e.message}`); } finally { setBusy(false); }
   };
 
@@ -1558,6 +1588,10 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
           <button disabled={busy || !recDay} onClick={() => downloadRecordSheet('2')}
             className="bg-violet-600 text-white rounded px-2 py-1 text-xs font-bold hover:bg-violet-700 disabled:opacity-40">②</button>
         </span>
+        {/* 食事管理アプリへの書き出しは予約の保存ごとに自動。これは失敗したときのやり直し用。 */}
+        <button onClick={syncMealsNow} disabled={busy}
+          title="予約台帳の内容を、食事管理アプリのショートの食事欄へ反映し直します（2027年1月から）。ふだんは予約を保存するたびに自動で反映されます。"
+          className="bg-amber-100 text-amber-800 rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-amber-200 disabled:opacity-40">🍽 食事管理へ反映</button>
         {/* 「🔄 更新」は上の帯（ReserveApp）へ移した */}
       </div>
 

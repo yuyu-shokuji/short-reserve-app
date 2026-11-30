@@ -1,6 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getMonth, saveReservation, deleteReservation, findConflicts } from '@/lib/ledger';
 import { normSoutai } from '@/lib/soutai';
+import { syncMealsToMealApp } from '@/lib/meal-sync';
+
+/**
+ * 予約を変えたら、そのたびに食事管理アプリ（ショート_記録）へ書き出す（2026-11-29 管理者と決定）。
+ * 書き出しに失敗しても予約の保存は済んでいるので、エラーは返さず画面に知らせるだけにする。
+ */
+async function syncAfterChange() {
+  try { return await syncMealsToMealApp(); }
+  catch (e: any) { return { ok: false, error: e?.message ?? String(e) }; }
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -38,7 +48,7 @@ export async function POST(req: NextRequest) {
       soutaiIn: normSoutai(p.soutaiIn),
       soutaiOut: normSoutai(p.soutaiOut),
     });
-    return NextResponse.json({ ok: true, id });
+    return NextResponse.json({ ok: true, id, meal: await syncAfterChange() });
   } catch (e: any) {
     return NextResponse.json({ error: e.message }, { status: 500 });
   }
@@ -49,7 +59,7 @@ export async function DELETE(req: NextRequest) {
     const { id } = await req.json();
     if (!id) return NextResponse.json({ error: 'id がありません' }, { status: 400 });
     const removed = await deleteReservation(String(id));
-    return NextResponse.json({ ok: true, removed });
+    return NextResponse.json({ ok: true, removed, meal: await syncAfterChange() });
   } catch (e: any) {
     return NextResponse.json({ error: e.message }, { status: 500 });
   }

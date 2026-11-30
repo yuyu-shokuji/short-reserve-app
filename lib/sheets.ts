@@ -8,11 +8,12 @@ import path from 'path';
 
 /**
  * 予約台帳スプレッドシートのID（このアプリ専用。食事管理のファイルとは別物）。
- * 「ショート予約台帳」＝ yuyu.shokuji のドライブにあり meal-bot に編集権限を共有ずみ。
- * 環境変数 RESERVE_SPREADSHEET_ID があればそちらが優先（公開時に差し替えられるように）。
+ * 環境変数 RESERVE_SPREADSHEET_ID があればそちらが優先（公開版は Vercel の環境変数）。
+ * ⚠️ 2026-11-30 から、実データの入っている旧「練習用」（1E3u…）が正式な本番。
+ *    もとの「本番」（1fjT…）は9月のダミーのままで使わない（食事管理アプリへの書き出しもしない）。
  */
 export const RESERVE_SPREADSHEET_ID =
-  process.env.RESERVE_SPREADSHEET_ID || '1fjTPoqiDDHnGSfoYh9XqkEMK8JcmBThyxzbnO4CDtZE';
+  process.env.RESERVE_SPREADSHEET_ID || '1E3uHQd85M-umsHNFycBDbRs59SAiiLt9Oi7FMy4uThA';
 
 export const SHEET = {
   reserve: '予約',
@@ -47,7 +48,7 @@ async function getAuth(): Promise<InstanceType<typeof google.auth.GoogleAuth>> {
   return new google.auth.GoogleAuth({ keyFile, scopes: SCOPES });
 }
 
-async function getSheetsClient() {
+export async function getSheetsClient() {
   if (_sheets) return _sheets;
   _sheets = google.sheets({ version: 'v4', auth: await getAuth() });
   return _sheets;
@@ -61,7 +62,7 @@ function isRetryable(e: any): boolean {
   return code === 429 || code === 500 || code === 503;
 }
 
-async function withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
+export async function withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
   let last: any;
   for (let i = 0; i < tries; i++) {
     try { return await fn(); }
@@ -76,7 +77,7 @@ async function withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
 
 // ── A1 記法ヘルパー ──────────────────────────────────────────────────
 
-function colLetter(c: number): string {
+export function colLetter(c: number): string {
   let s = '';
   c++;
   while (c > 0) {
