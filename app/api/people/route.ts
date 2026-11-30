@@ -1,35 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { addPerson, updatePerson } from '@/lib/ledger';
+import { updateRosterMedsNote } from '@/lib/meal-roster';
 
 export const dynamic = 'force-dynamic';
 
-const medsOf = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
-
 /**
- * 利用者を1人足す（「利用者」タブから）。一覧の読み込みは /api/master。
- * ⚠️ 試験運用のあいだだけの入口。食事管理アプリと統合するときに、ダブった人は消す。
+ * 利用者の名簿は食事管理アプリの「ショート_名」が正（2026-11-29 決定）。
+ * 新しい利用者は食事管理アプリのショート「利用者追加」で登録する。ここからは足さない。
  */
-export async function POST(req: NextRequest) {
-  try {
-    const p = await req.json();
-    const person = await addPerson({
-      name: String(p.name ?? ''), furi: String(p.furi ?? ''),
-      contact: String(p.contact ?? ''), note: String(p.note ?? ''), meds: medsOf(p.meds),
-    });
-    return NextResponse.json({ person });
-  } catch (e: any) {
-    return NextResponse.json({ error: e.message }, { status: 400 });
-  }
+export async function POST() {
+  return NextResponse.json(
+    { error: '新しい利用者は、食事管理アプリのショート「✏️ 利用者追加」で登録してください' }, { status: 400 });
 }
 
-/** 利用者の ふりがな・連絡先・備考・服薬管理 を直す（氏名は変えない）。 */
+/** 服薬管理・備考を直す（食事管理アプリのショート_名の当月＋以降の月に書く）。 */
 export async function PATCH(req: NextRequest) {
   try {
     const p = await req.json();
-    const person = await updatePerson(String(p.name ?? ''), {
-      furi: String(p.furi ?? ''), contact: String(p.contact ?? ''), note: String(p.note ?? ''), meds: medsOf(p.meds),
+    const r = await updateRosterMedsNote(String(p.name ?? ''), {
+      meds: Array.isArray(p.meds) ? p.meds.map(String) : [], note: String(p.note ?? ''),
     });
-    return NextResponse.json({ person });
+    return NextResponse.json({ person: { name: r.name, furi: r.furi, note: r.note, meds: r.meds, noMeal: r.noMeal || undefined } });
   } catch (e: any) {
     return NextResponse.json({ error: e.message }, { status: 400 });
   }

@@ -13,7 +13,8 @@ import {
   SHEET, type CellWrite, type CellClear,
 } from './sheets';
 import { classifyOverlap, isBlocking, type Span } from './overlap';
-import { parseMeds, formatMeds, type MedKey } from './meds';
+import { type MedKey } from './meds';
+import { getShortRoster } from './meal-roster';
 import { parseSoutai, normSoutai, type SoutaiKind } from './soutai';
 
 // 送迎は入所時と退所時で違うことがあるので別々に持つ（2026-09-22に1つから分けた）
@@ -53,13 +54,13 @@ export interface Room {
   note: string;
 }
 /**
- * 利用者。added はこのアプリの「利用者」タブで足した日時（シートの「登録日時」列）。
- * ⚠️ 試験運用のあいだだけの仕組み。食事管理アプリと統合するときは、向こうの利用者と
- *    ダブった人を消す（added が入っている人が候補）。
+ * 利用者。食事管理アプリの「ショート_名」から読む（2026-11-29 名簿は食事管理アプリが正と決定）。
+ * note＝記録表①に出す備考、meds＝服薬管理、noMeal＝食事なし（特別食など。理由の文字）。
  */
 export interface Person {
-  name: string; furi: string; contact: string; note: string; added?: string;
+  name: string; furi: string; note: string;
   meds?: MedKey[];   // 服薬管理（lib/meds.ts）
+  noMeal?: string;
 }
 
 // ── 日付ヘルパー（すべて YYYY-MM-DD のローカル日付として扱う） ───────────
@@ -167,8 +168,8 @@ function parseRow(row: any[], col: Record<string, number>, rowIdx: number): Rese
   };
 }
 
-async function loadAll(): Promise<{ grid: Grid; reservations: Reservation[]; rooms: Room[]; people: Person[] }> {
-  const s = await readSheets([SHEET.reserve, SHEET.people, SHEET.rooms]);
+async function loadAll(): Promise<{ grid: Grid; reservations: Reservation[]; rooms: Room[] }> {
+  const s = await readSheets([SHEET.reserve, SHEET.rooms]);
   const grid = indexColumns(s[SHEET.reserve] ?? [], COLS);
 
   const reservations: Reservation[] = [];
@@ -191,113 +192,22 @@ async function loadAll(): Promise<{ grid: Grid; reservations: Reservation[]; roo
     }))
     .filter(r => r.building && r.room);
 
-  const people = parsePeople(s[SHEET.people] ?? []);
-
-  return { grid, reservations, rooms, people };
+  return { grid, reservations, rooms };
 }
 
-// ── 利用者の追加・編集（試験運用中だけ） ─────────────────────────────────
+// ── 利用者（食事管理アプリのショート_名が正。lib/meal-roster.ts） ───────────
 
-// ⚠️ 並びを変えないこと。見出しに無い列は、この順で右端に足される（登録日時 → 服薬管理）。
-const PEOPLE_COLS = ['氏名', 'ふりがな', '連絡先', '備考', '登録日時', '服薬管理'] as const;
-
-function parsePeople(rows: any[][]): Person[] {
-  const pc = indexColumns(rows, PEOPLE_COLS).col;
-  return rows.slice(1)
-    .map(r => ({
-      name: cell(r, pc['氏名']),
-      furi: cell(r, pc['ふりがな']),
-      contact: cell(r, pc['連絡先']),
-      note: cell(r, pc['備考']),
-      added: cell(r, pc['登録日時']) || undefined,
-      meds: parseMeds(cell(r, pc['服薬管理'])),
-    }))
-    .filter(p => p.name);
-}
-
-/** 氏名・ふりがなの空白をそろえる。前後を落とし、姓と名の間は全角1つ（シートの既存データに合わせる）。 */
-const normSpace = (s: string) => String(s ?? '').trim().replace(/[\s　]+/g, '　');
 /** 同じ人かどうかの比べ方。空白の有無・全角半角の違いは無視する。 */
 export const nameKey = (s: string) => String(s ?? '').replace(/[\s　]+/g, '');
 
-/** 利用者シートを読み、見出しに無い列（登録日時・服薬管理など）があれば右端に見出しを足す。 */
-async function loadPeopleSheet() {
-  const s = await readSheets([SHEET.people]);
-  const rows = s[SHEET.people] ?? [];
-  const g = indexColumns(rows, PEOPLE_COLS);
-  const head = rows[0] ?? [];
-  const headWrites: CellWrite[] = PEOPLE_COLS
-    .filter(k => String(head[g.col[k]] ?? '').trim() !== k)
-    .map(k => ({ sheet: SHEET.people, row: 0, col: g.col[k], value: k }));
-  if (headWrites.length) await batchWrite(headWrites);
-  return { rows, col: g.col };
-}
-
 /**
- * 利用者シートに1人足す。同じ氏名（空白違いも含む）がいれば足さずにエラー。
- * 足した日時を「登録日時」列に入れて、あとで食事管理アプリと統合するときに見分けられるようにする。
+ * 部屋・利用者（画面の選択肢に使う）。利用者は食事管理アプリのいちばん新しい月のショート_名から。
+ * 非表示の人は候補に出さない。
  */
-export async function addPerson(p: {
-  name: string; furi: string; contact?: string; note?: string; meds?: string[];
-}): Promise<Person> {
-  const name = normSpace(p.name);
-  const furi = normSpace(p.furi);
-  if (!name) throw new Error('氏名を入れてください');
-  if (!furi) throw new Error('ふりがなを入れてください');
-
-  const s = await readSheets([SHEET.people]);
-  const rows0 = s[SHEET.people] ?? [];
-  const c0 = indexColumns(rows0, PEOPLE_COLS).col;
-  const dup = rows0.slice(1).find(r => nameKey(cell(r, c0['氏名'])) === nameKey(name));
-  if (dup) throw new Error(`「${cell(dup, c0['氏名'])}」さんはもう登録されています`);
-
-  const { col } = await loadPeopleSheet();
-  const person: Person = {
-    name, furi, contact: String(p.contact ?? '').trim(), note: String(p.note ?? '').trim(), added: nowStamp(),
-    meds: parseMeds(formatMeds(p.meds ?? [])),
-  };
-  const width = Math.max(...PEOPLE_COLS.map(k => col[k])) + 1;
-  const row: any[] = Array(width).fill('');
-  row[col['氏名']] = person.name;
-  row[col['ふりがな']] = person.furi;
-  row[col['連絡先']] = person.contact;
-  row[col['備考']] = person.note;
-  row[col['登録日時']] = person.added;
-  row[col['服薬管理']] = formatMeds(person.meds ?? []);
-  await appendRow(SHEET.people, row);
-  return person;
-}
-
-/**
- * 利用者の ふりがな・連絡先・備考・服薬管理 を直す。
- * ⚠️ 氏名は予約とのつながりの鍵なので、ここでは変えない（変えるとその人の予約と切れる）。
- */
-export async function updatePerson(name: string, p: {
-  furi: string; contact?: string; note?: string; meds?: string[];
-}): Promise<Person> {
-  const furi = normSpace(p.furi);
-  if (!furi) throw new Error('ふりがなを入れてください');
-  const { rows, col } = await loadPeopleSheet();
-  const i = rows.findIndex((r, k) => k > 0 && nameKey(cell(r, col['氏名'])) === nameKey(name));
-  if (i < 1) throw new Error(`「${name}」さんが利用者シートに見つかりません`);
-
-  const meds = parseMeds(formatMeds(p.meds ?? []));
-  const v = {
-    ふりがな: furi, 連絡先: String(p.contact ?? '').trim(), 備考: String(p.note ?? '').trim(),
-    服薬管理: formatMeds(meds),
-  };
-  await batchWrite((Object.keys(v) as (keyof typeof v)[]).map(k => ({
-    sheet: SHEET.people, row: i, col: col[k], value: v[k],
-  })));
-  return {
-    name: cell(rows[i], col['氏名']), furi: v.ふりがな, contact: v.連絡先, note: v.備考,
-    added: cell(rows[i], col['登録日時']) || undefined, meds,
-  };
-}
-
-/** 部屋・利用者（画面の選択肢に使う）。 */
 export async function getMaster(): Promise<{ rooms: Room[]; people: Person[] }> {
-  const { rooms, people } = await loadAll();
+  const [{ rooms }, roster] = await Promise.all([loadAll(), getShortRoster()]);
+  const people: Person[] = roster.filter(p => !p.hidden)
+    .map(p => ({ name: p.name, furi: p.furi, note: p.note, meds: p.meds, noMeal: p.noMeal || undefined }));
   return { rooms, people };
 }
 

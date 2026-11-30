@@ -18,9 +18,8 @@
 
 import { getSheetsClient, withRetry, colLetter, readSheets, SHEET, RESERVE_SPREADSHEET_ID } from './sheets';
 import { mealsAllFor, type MealsAll } from './meal-rule';
+import { loadRegistry, todayJST } from './meal-roster';
 
-/** 食事管理アプリの設定スプレッドシート（月レジストリの置き場）。 */
-const MEAL_CONFIG_ID = process.env.MEAL_CONFIG_SPREADSHEET_ID || '1zEgwHuqkBoiMKE5WWqGLZSEa7w9ItCw916ne645NvGY';
 /** 書き出しを始める月（これより前の月には触らない）。 */
 const SYNC_FROM = process.env.MEAL_SYNC_FROM || '2027-01';
 /**
@@ -42,11 +41,6 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
 const nameKey = (s: string) => String(s ?? '').normalize('NFKC').replace(/\s+/g, '');
 const cellStr = (v: any) => String(v ?? '').trim();
 
-/** 日本時間の今日（サーバーは UTC で動くことがあるため）。 */
-function todayJST(): string {
-  const d = new Date(Date.now() + 9 * 3600 * 1000);
-  return d.toISOString().slice(0, 10);
-}
 function addDays(iso: string, n: number): string {
   const [y, m, d] = iso.split('-').map(Number);
   const x = new Date(Date.UTC(y, m - 1, d + n));
@@ -83,17 +77,6 @@ async function loadStays(): Promise<Stay[]> {
       start: c(r, '開始日'), end: c(r, '終了日'), inTime: c(r, '入所時間'), outTime: c(r, '退所時間'),
     }))
     .filter(s => s.name && s.building && s.room && s.start && s.end && !waiting.has(s.building));
-}
-
-/** 月レジストリ（年・月・スプレッドシートID）。 */
-async function loadRegistry(): Promise<{ ym: string; id: string }[]> {
-  const sh = await getSheetsClient();
-  const res = await withRetry(() => sh.spreadsheets.values.get({
-    spreadsheetId: MEAL_CONFIG_ID, range: "'月レジストリ'", valueRenderOption: 'UNFORMATTED_VALUE',
-  }));
-  return (res.data.values ?? []).slice(1)
-    .filter(r => r[0] && r[1] && r[2])
-    .map(r => ({ ym: `${Number(r[0])}-${pad2(Number(r[1]))}`, id: String(r[2]) }));
 }
 
 /** 月のファイルから ショート_記録・ショート_名・ショート例外 を読む（例外シートは無くてもよい）。 */

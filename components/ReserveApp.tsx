@@ -7,10 +7,14 @@ import ReserveLedger, { LedgerSummary, NameMode } from './ReserveLedger';
 import PeopleTab from './PeopleTab';
 import type { MedKey } from '@/lib/meds';
 
-/** 利用者。added は「利用者」タブで足した日時（試験運用中だけ。統合時にダブりを消す目印）。 */
+/**
+ * 利用者。食事管理アプリの「ショート_名」から読む（名簿は食事管理アプリが正）。
+ * note＝記録表①の備考、meds＝服薬管理、noMeal＝食事なし（特別食など）。
+ */
 export interface Person {
-  name: string; furi: string; contact: string; note: string; added?: string;
+  name: string; furi: string; note: string;
   meds?: MedKey[];   // 服薬管理（記録表①に〇で出す）
+  noMeal?: string;
 }
 
 type Tab = 'ledger' | 'people';
@@ -141,8 +145,7 @@ export default function ReserveApp() {
               nameMode={nameMode} reloadKey={reloadKey} onSummary={setSummary} />
           </div>
           {tab === 'people' && (
-            <PeopleTab people={people} onSaved={(p, isNew) =>
-              setPeople(ps => (isNew ? [...ps, p] : ps.map(x => (x.name === p.name ? p : x))))} />
+            <PeopleTab people={people} onSaved={p => setPeople(ps => ps.map(x => (x.name === p.name ? p : x)))} />
           )}
         </>
       )}

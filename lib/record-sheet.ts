@@ -18,7 +18,8 @@ import ExcelJS from 'exceljs';
 import { readSheets, SHEET } from './sheets';
 import rec1 from './record-templates/rec1.json';
 import rec2 from './record-templates/rec2.json';
-import { MED_INTERNAL, MED_EYE, MED_COL, MED_WHEN, parseMeds, type MedKey } from './meds';
+import { MED_INTERNAL, MED_EYE, MED_COL, MED_WHEN, type MedKey } from './meds';
+import { getShortRoster } from './meal-roster';
 import { mealsFor } from './meal-rule';
 import { parseSoutai, withAbbr, SOUTAI_ABBR, type SoutaiKind } from './soutai';
 
@@ -104,8 +105,8 @@ interface Stay {
 }
 
 /** ユニットの並びと、予約の一覧。1回だけ読んで、日ごとの在室は occupantsOn で拾う。 */
-async function loadStays() {
-  const data = await readSheets([SHEET.reserve, SHEET.rooms, SHEET.people]);
+async function loadStays(ym: string) {
+  const data = await readSheets([SHEET.reserve, SHEET.rooms]);
   const cell = (r: any[], i: number) => String(r?.[i] ?? '').trim();
   const head = (rows: any[][]) => (rows[0] ?? []).map((c: any) => String(c ?? '').trim());
 
@@ -137,17 +138,15 @@ async function loadStays() {
   }
 
   // 服薬管理（利用者シート）。氏名の空白の違いは無視して引けるようにしておく。
-  const peopleRows = data[SHEET.people] ?? [];
-  const uh = head(peopleRows);
+  // 服薬管理・備考は食事管理アプリのショート_名（その日の月のファイル）から（lib/meal-roster.ts）
+  const roster = await getShortRoster(ym);
   const meds = new Map<string, MedKey[]>();
   // 利用者の備考。記録表①の利用者の下の行（E〜T）に出す。
   const notes = new Map<string, string>();
-  for (const r of peopleRows.slice(1)) {
-    const k = nameKey(cell(r, uh.indexOf('氏名')));
-    const m = parseMeds(cell(r, uh.indexOf('服薬管理')));
-    if (m.length) meds.set(k, m);
-    const n = cell(r, uh.indexOf('備考'));
-    if (n) notes.set(k, n);
+  for (const p of roster) {
+    const k = nameKey(p.name);
+    if (p.meds.length) meds.set(k, p.meds);
+    if (p.note) notes.set(k, p.note);
   }
   return { units, stays, meds, notes };
 }
@@ -325,7 +324,7 @@ export async function buildRecordSheet(day: string, form: FormKey): Promise<Reco
   const dayList = Array.from({ length: DAYS }, (_, i) => addDays(day, i)).filter(x => x.slice(0, 7) === day.slice(0, 7));
   const lastDay = dayList[dayList.length - 1];
   const d2 = Number(lastDay.slice(8));
-  const { units, stays, meds, notes } = await loadStays();
+  const { units, stays, meds, notes } = await loadStays(day.slice(0, 7));
   // 1ページ＝1ユニット×1日。ユニットの中で日付を並べる（表＝1日目、裏＝2日目、次の紙の表＝3日目…）。
   // 日数が奇数なら、ユニットの最後に白紙（day: null）を足して、次のユニットが新しい紙の表から始まるようにする。
   // 最後のユニットのあとは足さない（裏が空くだけなので）。
