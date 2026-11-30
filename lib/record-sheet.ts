@@ -245,6 +245,14 @@ function buildThirdRow(ws: ExcelJS.Worksheet, t: Template, off: number, tr: numb
     cl.value = eye.today.includes(k) ? MARK : SLASH;
     cl.font = MARK_FONT;
   }
+  // 昼食前・夕食前の列（AB・AD）には点眼が無い。空けておくと書き忘れに見えるので／（2026-11-30 現場の指定）
+  const eyeCols = new Set(MED_EYE.map(k => MED_COL[k]));
+  for (let c = BAND_L + 1; c <= LAST; c++) {
+    if (eyeCols.has(c)) continue;
+    const cl = ws.getCell(r, c);
+    cl.value = SLASH;
+    cl.font = MARK_FONT;
+  }
 }
 
 /**
