@@ -1,6 +1,6 @@
 'use client';
 
-// 「利用者」タブ。利用者の 服薬管理・備考（記録表①に出る）を直す。
+// 「利用者」タブ。利用者の 生年月日・要介護度・居宅介護支援事業所・担当ケアマネ・服薬管理・備考 を直す。
 //
 // ⚠️ 利用者の名簿は食事管理アプリの「ショート_名」が正（2026-11-29 ショート責任者と決定）。
 //    ここに出るのはその名簿（非表示の人は除く）。新しい利用者の登録・氏名やふりがな・食事形態などは
@@ -11,14 +11,28 @@ import { useMemo, useState } from 'react';
 import type { Person } from './ReserveApp';
 import { MED_INTERNAL, MED_EYE, formatMeds, type MedKey } from '@/lib/meds';
 
-interface Draft { meds: MedKey[]; note: string }
+interface Draft { birth: string; kaigo: string; jigyosho: string; caremane: string; meds: MedKey[]; note: string }
+const KAIGO = ['要支援1', '要支援2', '要介護1', '要介護2', '要介護3', '要介護4', '要介護5'];
+const draftOf = (p: Partial<Person>): Draft => ({
+  birth: p.birth ?? '', kaigo: p.kaigo ?? '', jigyosho: p.jigyosho ?? '', caremane: p.caremane ?? '',
+  meds: p.meds ?? [], note: p.note ?? '',
+});
+/** 生年月日から今日の年齢。 */
+function ageOf(birth?: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birth ?? '');
+  if (!m) return null;
+  const t = new Date();
+  let a = t.getFullYear() - Number(m[1]);
+  if (t.getMonth() + 1 < Number(m[2]) || (t.getMonth() + 1 === Number(m[2]) && t.getDate() < Number(m[3]))) a--;
+  return a;
+}
 
 export default function PeopleTab({ people, onSaved }: {
   people: Person[];
   onSaved: (p: Person) => void;
 }) {
   const [editing, setEditing] = useState('');      // 直している人の氏名
-  const [f, setF] = useState<Draft>({ meds: [], note: '' });
+  const [f, setF] = useState<Draft>(draftOf({}));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
@@ -26,7 +40,7 @@ export default function PeopleTab({ people, onSaved }: {
 
   const key = (s: string) => s.replace(/[\s　]+/g, '');
   const startEdit = (p: Person) => {
-    setEditing(p.name); setF({ meds: p.meds ?? [], note: p.note ?? '' }); setError(''); setMsg('');
+    setEditing(p.name); setF(draftOf(p)); setError(''); setMsg('');
   };
   const toggleMed = (k: MedKey) =>
     setF(d => ({ ...d, meds: d.meds.includes(k) ? d.meds.filter(x => x !== k) : [...d.meds, k] }));
@@ -41,8 +55,8 @@ export default function PeopleTab({ people, onSaved }: {
       const j = await res.json();
       if (!res.ok) throw new Error(j.error ?? '保存できませんでした');
       onSaved(j.person);
-      setF({ meds: j.person.meds ?? [], note: j.person.note ?? '' });
-      setMsg(`${j.person.name} さんの服薬管理・備考を保存しました。`);
+      setF(draftOf(j.person));
+      setMsg(`${j.person.name} さんの情報を保存しました。`);
     } catch (e: any) {
       setError(e.message);
     } finally { setBusy(false); }
@@ -68,19 +82,45 @@ export default function PeopleTab({ people, onSaved }: {
     <div className="grid gap-3 md:grid-cols-[440px_1fr] items-start">
       {/* 服薬管理・備考の編集 */}
       <div className="bg-white rounded-xl border border-sky-200 shadow-sm p-4 space-y-3">
-        <h2 className="font-bold text-gray-800">✏️ 服薬管理・備考（記録表①に出ます）</h2>
+        <h2 className="font-bold text-gray-800">✏️ 利用者の情報</h2>
         <p className="text-xs text-gray-600 leading-relaxed bg-sky-50 rounded-lg px-3 py-2">
           利用者の名簿は<b>食事管理アプリのショート</b>と共通です。<b>新しい利用者の登録</b>や、氏名・ふりがな・食事形態の変更は、
-          食事管理アプリのショート「✏️ 利用者追加」で行ってください。ここでは服薬管理と備考だけを直せます。
+          食事管理アプリのショート「✏️ 利用者追加」で行ってください。ここでは下の項目を直せます。
         </p>
         {!cur ? (
-          <p className="text-sm text-gray-500">右の一覧で名前を押すと、その人の服薬管理と備考を直せます。</p>
+          <p className="text-sm text-gray-500">右の一覧で名前を押すと、その人の情報を直せます。</p>
         ) : (
           <>
             <div className="text-sm">
               <span className="font-bold text-gray-800">{cur.name}</span>
               <span className="ml-2 text-xs text-gray-500">{cur.furi}</span>
               {cur.noMeal && <span className="ml-2 text-xs font-bold text-rose-600">食事なし（{cur.noMeal === '1' ? '理由未記入' : cur.noMeal}）</span>}
+            </div>
+            {/* 基本情報（服薬管理の上。2026-11-30 現場の指定） */}
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+              <label className="text-xs text-gray-600 space-y-1">
+                <span className="font-semibold block">生年月日{ageOf(f.birth) !== null && <span className="ml-1 font-normal text-gray-500">（{ageOf(f.birth)}歳）</span>}</span>
+                <input type="date" value={f.birth} onChange={e => setF({ ...f, birth: e.target.value })}
+                  className="w-full border border-gray-200 rounded-md px-2 py-1.5 text-sm" />
+              </label>
+              <label className="text-xs text-gray-600 space-y-1">
+                <span className="font-semibold block">要介護度</span>
+                <select value={f.kaigo} onChange={e => setF({ ...f, kaigo: e.target.value })}
+                  className="w-full border border-gray-200 rounded-md px-2 py-1.5 text-sm bg-white">
+                  <option value="">--</option>
+                  {KAIGO.map(k => <option key={k} value={k}>{k}</option>)}
+                </select>
+              </label>
+              <label className="text-xs text-gray-600 space-y-1 col-span-2">
+                <span className="font-semibold block">居宅介護支援事業所</span>
+                <input value={f.jigyosho} onChange={e => setF({ ...f, jigyosho: e.target.value })}
+                  className="w-full border border-gray-200 rounded-md px-2 py-1.5 text-sm" />
+              </label>
+              <label className="text-xs text-gray-600 space-y-1 col-span-2">
+                <span className="font-semibold block">担当ケアマネージャー</span>
+                <input value={f.caremane} onChange={e => setF({ ...f, caremane: e.target.value })}
+                  className="w-full border border-gray-200 rounded-md px-2 py-1.5 text-sm" />
+              </label>
             </div>
             <fieldset className="space-y-1.5 rounded-lg border border-gray-200 p-2.5">
               <legend className="px-1 text-xs font-semibold text-gray-600">服薬管理（記録表①に〇で出ます）</legend>
@@ -116,24 +156,29 @@ export default function PeopleTab({ people, onSaved }: {
             <thead className="sticky top-0 bg-gray-50 text-xs text-gray-500">
               <tr>
                 <th className="text-left px-3 py-1.5">氏名</th><th className="text-left px-3 py-1.5">ふりがな</th>
+                <th className="text-left px-3 py-1.5">年齢</th><th className="text-left px-3 py-1.5">要介護度</th>
+                <th className="text-left px-3 py-1.5">担当ケアマネ</th>
                 <th className="text-left px-3 py-1.5">服薬管理</th><th className="text-left px-3 py-1.5">備考</th>
               </tr>
             </thead>
             <tbody>
               {list.map(p => (
-                <tr key={p.name} onClick={() => startEdit(p)} title="押すと、この人の服薬管理と備考を直せます"
+                <tr key={p.name} onClick={() => startEdit(p)} title="押すと、この人の情報を直せます"
                   className={`border-t border-gray-50 cursor-pointer hover:bg-sky-50 ${editing === p.name ? 'bg-sky-100' : ''}`}>
                   <td className="px-3 py-1.5 font-semibold text-gray-800 whitespace-nowrap">
                     {p.name}
                     {p.noMeal && <span className="ml-1.5 px-1 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">食事なし</span>}
                   </td>
                   <td className="px-3 py-1.5 text-gray-500 whitespace-nowrap">{p.furi}</td>
+                  <td className="px-3 py-1.5 text-gray-600 tabular-nums whitespace-nowrap">{ageOf(p.birth) ?? ''}</td>
+                  <td className="px-3 py-1.5 text-gray-700 whitespace-nowrap">{p.kaigo}</td>
+                  <td className="px-3 py-1.5 text-xs text-gray-600" title={p.jigyosho}>{p.caremane}</td>
                   <td className="px-3 py-1.5 text-xs text-gray-700">{formatMeds(p.meds ?? [])}</td>
                   <td className="px-3 py-1.5 text-xs text-gray-600">{p.note}</td>
                 </tr>
               ))}
               {!list.length && (
-                <tr><td colSpan={4} className="px-3 py-6 text-center text-gray-400">見つかりません</td></tr>
+                <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">見つかりません</td></tr>
               )}
             </tbody>
           </table>

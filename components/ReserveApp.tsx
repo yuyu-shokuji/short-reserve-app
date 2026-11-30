@@ -15,6 +15,7 @@ export interface Person {
   name: string; furi: string; note: string;
   meds?: MedKey[];   // 服薬管理（記録表①に〇で出す）
   noMeal?: string;
+  birth?: string; kaigo?: string; jigyosho?: string; caremane?: string;   // 生年月日・要介護度・居宅介護支援事業所・担当ケアマネ
 }
 
 type Tab = 'ledger' | 'people';

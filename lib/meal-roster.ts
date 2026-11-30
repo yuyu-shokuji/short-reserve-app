@@ -20,6 +20,17 @@ const HIDDEN = '非表示';
 const NO_MEAL = '食事なし';
 const MEDS = '服薬管理';
 const NOTE = '備考';
+/**
+ * 予約台帳の「利用者」画面で入れる項目と、ショート_名の見出し。
+ * ⚠️ 見出しが無い月は、この順で右端に足す（月ごとに列の並びをそろえるため。食事管理アプリの
+ *    「翌月に同期」は名簿を列の位置ごと写すので、月で並びがずれると別の列を上書きしてしまう）。
+ */
+const PROFILE_COLS = {
+  meds: MEDS, note: NOTE,
+  birth: '生年月日', kaigo: '要介護度', jigyosho: '居宅介護支援事業所', caremane: '担当ケアマネ',
+} as const;
+type ProfileKey = keyof typeof PROFILE_COLS;
+export const KAIGO_LEVELS = ['要支援1', '要支援2', '要介護1', '要介護2', '要介護3', '要介護4', '要介護5'] as const;
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const cellStr = (v: any) => String(v ?? '').trim();
@@ -54,6 +65,10 @@ export async function monthsFromCurrent(): Promise<MonthFile[]> {
 export interface RosterPerson {
   name: string; furi: string; hidden: boolean; noMeal: string;
   meds: MedKey[]; note: string;
+  birth: string;      // 生年月日 YYYY-MM-DD
+  kaigo: string;      // 要介護度（KAIGO_LEVELS）
+  jigyosho: string;   // 居宅介護支援事業所
+  caremane: string;   // 担当ケアマネ
 }
 
 async function readNames(id: string): Promise<any[][]> {
@@ -74,8 +89,22 @@ function parseRoster(rows: any[][]): RosterPerson[] {
       name: cellStr(r[0]), furi: cellStr(r[1]),
       hidden: get(r, HIDDEN) !== '', noMeal: get(r, NO_MEAL),
       meds: parseMeds(get(r, MEDS)), note: get(r, NOTE),
+      birth: dateStr(r[at(PROFILE_COLS.birth)]), kaigo: get(r, PROFILE_COLS.kaigo),
+      jigyosho: get(r, PROFILE_COLS.jigyosho), caremane: get(r, PROFILE_COLS.caremane),
     }))
     .filter(p => p.name);
+}
+
+/**
+ * 生年月日を YYYY-MM-DD で返す。シートで日付として入っている（シリアル値）ときも読めるようにする。
+ * このアプリは文字（RAW）で書くので、ふだんは文字のまま。
+ */
+function dateStr(v: any): string {
+  if (typeof v === 'number' && v > 0) {
+    const d = new Date(Date.UTC(1899, 11, 30) + v * 86400000);
+    return d.toISOString().slice(0, 10);
+  }
+  return cellStr(v);
 }
 
 /** 短い間だけ覚えておく（画面を開くたびに Google へ読みに行くと回数制限にかかるため）。 */
@@ -97,33 +126,47 @@ export async function getShortRoster(ym?: string): Promise<RosterPerson[]> {
 }
 
 /**
- * 服薬管理・備考を直す。当月＋以降のすべての月の ショート_名 に書く（見出しが無ければ右端に足す）。
- * 氏名・ふりがなは食事管理アプリで直す（ここでは変えない）。
+ * 利用者画面の項目（服薬管理・備考・生年月日・要介護度・居宅介護支援事業所・担当ケアマネ）を直す。
+ * 当月＋以降のすべての月の ショート_名 に書く。見出しの無い列は、その人がいない月でも見出しだけは足す
+ * （月ごとに列の並びをそろえておくため）。氏名・ふりがなは食事管理アプリで直す（ここでは変えない）。
  */
-export async function updateRosterMedsNote(name: string, p: { meds?: string[]; note?: string }): Promise<RosterPerson> {
+export async function updateRosterProfile(name: string, p: {
+  meds?: string[]; note?: string; birth?: string; kaigo?: string; jigyosho?: string; caremane?: string;
+}): Promise<RosterPerson> {
+  const birth = String(p.birth ?? '').trim();
+  if (birth && !/^\d{4}-\d{2}-\d{2}$/.test(birth)) throw new Error('生年月日の形が正しくありません');
+  const kaigo = String(p.kaigo ?? '').trim();
+  if (kaigo && !(KAIGO_LEVELS as readonly string[]).includes(kaigo)) throw new Error(`要介護度「${kaigo}」は選べません`);
+  const meds = parseMeds(formatMeds(p.meds ?? []));
+  const value: Record<ProfileKey, string> = {
+    meds: formatMeds(meds), note: String(p.note ?? '').trim(), birth, kaigo,
+    jigyosho: String(p.jigyosho ?? '').trim(), caremane: String(p.caremane ?? '').trim(),
+  };
   const months = await monthsFromCurrent();
   const sh = await getSheetsClient();
-  const meds = parseMeds(formatMeds(p.meds ?? []));
-  const note = String(p.note ?? '').trim();
   let found: RosterPerson | null = null;
   for (const mo of months) {
     const rows = await readNames(mo.id);
-    const i = rows.findIndex((r, k) => k > 0 && nameKey(r[0]) === nameKey(name));
-    if (i < 1) continue;                    // その月の名簿にいない＝飛ばす
     const head = (rows[0] ?? []).map((c: any) => cellStr(c));
-    const width = rows.reduce((m, r) => Math.max(m, r.length), head.length);
-    let next = width;
-    const colOf = (k: string) => { const c = head.indexOf(k); return c >= 0 ? c : next++; };
-    const mc = colOf(MEDS), nc = colOf(NOTE);
+    let next = rows.reduce((m, r) => Math.max(m, r.length), head.length);
     const a1 = (r: number, c: number) => `'${NAMES}'!${colLetter(c)}${r + 1}`;
-    await withRetry(() => sh.spreadsheets.values.batchUpdate({
-      spreadsheetId: mo.id,
-      requestBody: { valueInputOption: 'RAW', data: [
-        { range: a1(0, mc), values: [[MEDS]] }, { range: a1(0, nc), values: [[NOTE]] },
-        { range: a1(i, mc), values: [[formatMeds(meds)]] }, { range: a1(i, nc), values: [[note]] },
-      ] },
-    }));
-    found = found ?? { ...parseRoster([rows[0], rows[i]])[0], meds, note };
+    const data: { range: string; values: any[][] }[] = [];
+    const col = {} as Record<ProfileKey, number>;
+    for (const k of Object.keys(PROFILE_COLS) as ProfileKey[]) {
+      const c = head.indexOf(PROFILE_COLS[k]);
+      if (c >= 0) col[k] = c;
+      else { col[k] = next++; data.push({ range: a1(0, col[k]), values: [[PROFILE_COLS[k]]] }); }
+    }
+    const i = rows.findIndex((r, k) => k > 0 && nameKey(r[0]) === nameKey(name));
+    if (i >= 1) {
+      for (const k of Object.keys(PROFILE_COLS) as ProfileKey[]) data.push({ range: a1(i, col[k]), values: [[value[k]]] });
+      found = found ?? { ...parseRoster([rows[0], rows[i]])[0], meds, note: value.note, birth, kaigo, jigyosho: value.jigyosho, caremane: value.caremane };
+    }
+    if (data.length) {
+      await withRetry(() => sh.spreadsheets.values.batchUpdate({
+        spreadsheetId: mo.id, requestBody: { valueInputOption: 'RAW', data },
+      }));
+    }
   }
   if (!found) throw new Error(`「${name}」さんが食事管理アプリのショート名簿（当月以降）に見つかりません`);
   _cache = null;

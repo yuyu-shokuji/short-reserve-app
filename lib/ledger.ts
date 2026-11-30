@@ -61,6 +61,7 @@ export interface Person {
   name: string; furi: string; note: string;
   meds?: MedKey[];   // 服薬管理（lib/meds.ts）
   noMeal?: string;
+  birth?: string; kaigo?: string; jigyosho?: string; caremane?: string;   // 生年月日・要介護度・居宅介護支援事業所・担当ケアマネ
 }
 
 // ── 日付ヘルパー（すべて YYYY-MM-DD のローカル日付として扱う） ───────────
@@ -207,7 +208,10 @@ export const nameKey = (s: string) => String(s ?? '').replace(/[\s　]+/g, '');
 export async function getMaster(): Promise<{ rooms: Room[]; people: Person[] }> {
   const [{ rooms }, roster] = await Promise.all([loadAll(), getShortRoster()]);
   const people: Person[] = roster.filter(p => !p.hidden)
-    .map(p => ({ name: p.name, furi: p.furi, note: p.note, meds: p.meds, noMeal: p.noMeal || undefined }));
+    .map(p => ({
+      name: p.name, furi: p.furi, note: p.note, meds: p.meds, noMeal: p.noMeal || undefined,
+      birth: p.birth, kaigo: p.kaigo, jigyosho: p.jigyosho, caremane: p.caremane,
+    }));
   return { rooms, people };
 }
 
