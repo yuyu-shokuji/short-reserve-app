@@ -3,8 +3,8 @@
 // 管理者と決めたこと（2026-11-29）：
 //   ・部屋と期間は予約台帳だけで決める。ショート_記録の在室と食事は、予約から自動で書き出す
 //   ・予約を保存するたびに自動で書き出す。仮予約も食数に入れる
-//   ・欠食・持参食・入院などの例外は食事管理アプリで入れる（例外は「ショート例外」シートに持ち、
-//     書き出すたびに反映し直す＝書き出しで例外が消えない）
+//   ・欠食・持参食・入院などの例外は食事管理アプリで入れる（食事のボタンを押すと「ショート例外」シートに
+//     その人・日・食事を あり／なし で残す。書き出すたびに反映し直す＝書き出しで例外が消えない）
 //   ・締切（今日から2日後より前）の日は書き出さず、違いがあれば警告だけ返す（厨房の発注に関わるため）
 //   ・12月は食事管理アプリのまま。書き出すのは SYNC_FROM の月から
 //
@@ -129,13 +129,14 @@ async function syncMonth(ym: string, id: string, stays: Stay[], lockBefore: stri
     if (noMealCol >= 0 && cellStr(r[noMealCol])) noMeal.add(k);
   }
 
-  // 例外：日付 | 氏名 | 食事（朝/昼/おやつ/夕）| 内容 … その食事を出さない
+  // 例外：日付 | 氏名 | 食事（朝/昼/おやつ/夕）| 内容（あり／なし）| 登録日時
+  // 食事管理アプリで食事のボタンを押すと書かれる（meal-app/lib/short-ledger.ts）。予約から決まる食事より優先する。
   const eh = (exc[0] ?? []).map((c: any) => cellStr(c));
   const ei = (k: string) => eh.indexOf(k);
-  const skip = new Set<string>();
+  const override = new Map<string, boolean>();
   for (const r of exc.slice(1)) {
     const day = cellStr(r[ei('日付')]); const nm = nameKey(r[ei('氏名')]); const mk = MEAL_JA[cellStr(r[ei('食事')])];
-    if (day && nm && mk) skip.add(`${day}|${nm}|${mk}`);
+    if (day && nm && mk) override.set(`${day}|${nm}|${mk}`, cellStr(r[ei('内容')]) !== 'なし');
   }
 
   const writes: { row: number; col: number; value: any }[] = [];
@@ -158,7 +159,9 @@ async function syncMonth(ym: string, id: string, stays: Stay[], lockBefore: stri
       const eats = (s: Stay | undefined, mk: keyof MealsAll) => {
         if (!s) return false;
         const k = nameKey(s.name);
-        if (noMeal.has(k) || skip.has(`${iso}|${k}|${mk}`)) return false;
+        const ov = override.get(`${iso}|${k}|${mk}`);
+        if (ov !== undefined) return ov;          // 食事管理アプリで変えたもの（欠食・追加）
+        if (noMeal.has(k)) return false;           // 特別食など、ずっと食事なしの人
         return mealsAllFor(s, iso)[mk];
       };
       for (const s of inRoom) if (!known.has(nameKey(s.name)) && !res.unknownNames.includes(s.name)) res.unknownNames.push(s.name);
