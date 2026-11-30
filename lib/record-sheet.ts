@@ -168,20 +168,57 @@ function putMeds(ws: ExcelJS.Worksheet, t: Template, off: number, tr: number, me
     c.font = MARK_FONT;
     c.alignment = { horizontal: 'center', vertical: 'middle' };
   }
-  const eye = MED_EYE.filter(k => meds.includes(k));
-  if (!eye.length) return;
+}
+
+/**
+ * 記録表①の利用者の下の行（部屋の3行目）を組み直す。
+ *   E〜T … 1つにつないで利用者の備考（2026-11-28）
+ *   帯   … ひな形の「V（またはW）〜AF」のつながったセル。点眼がある日だけ Z〜AF を切り離して
+ *          Z に「点眼」、朝/昼/夕/眠 → 朝食後/昼食後/夕食後/眠前 の列に〇
+ * ⚠️ ひな形は部屋ごとに形がばらばら（E〜S＋V〜AF、E〜T＋W〜AF、E〜S＋T〜AF など）。
+ *    いったん全部外してから、E〜T と U 以降の帯に作り直す。部分的に外すと、帯の残りが
+ *    罫線のないバラのセルになる（2026-11-30 22〜23行目の U〜X で線が消えていた）。
+ */
+function buildThirdRow(ws: ExcelJS.Worksheet, t: Template, off: number, tr: number, note: string | null, eye: MedKey[]) {
   const r = off + tr + 2;
-  const band = t.merges.find(m => m[0] === tr + 2 && m[2] === tr + 2 && m[1] <= 26 && m[3] >= 32);
-  if (band) {
-    ws.unMergeCells(r, band[1], r, band[3]);
-    if (band[1] < 25) ws.mergeCells(r, band[1], r, 25);
+  const NOTE_L = 5, NOTE_R = 20, LAST = 32;               // E〜T ／ 帯の右端 AF
+  const tplBand = t.merges.find(m => m[0] === tr + 2 && m[2] === tr + 2 && m[3] >= LAST);
+  const bandL = Math.max(tplBand ? tplBand[1] : NOTE_R + 1, NOTE_R + 1);   // 帯は U より右から
+  for (const m of t.merges) {
+    if (m[0] === tr + 2 && m[2] === tr + 2 && m[1] >= NOTE_L) ws.unMergeCells(r, m[1], r, m[3]);
   }
-  for (let c = 26; c <= 32; c++) {
+  const medium = black('medium');
+  const plain = (c: number, extra: Partial<ExcelJS.Borders> = {}) => {
     const cl = ws.getCell(r, c);
     cl.value = null;
+    cl.border = { top: medium, bottom: medium, ...extra };
+    return cl;
+  };
+
+  // 備考（E〜T）
+  for (let c = NOTE_L; c <= NOTE_R; c++) plain(c, { ...(c === NOTE_L ? { left: medium } : {}), ...(c === NOTE_R ? { right: medium } : {}) });
+  ws.mergeCells(r, NOTE_L, r, NOTE_R);
+  const nc = ws.getCell(r, NOTE_L);
+  nc.value = note || null;
+  // 長い備考は2行に折り返す（行の高さ 30.75pt に10ptなら2行入る）
+  nc.font = { name: 'ＭＳ Ｐゴシック', size: 10 };
+  nc.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true, indent: 1 };
+
+  // T と帯のあいだ（U、V…）はひな形どおり単独のセル。線だけそろえる
+  for (let c = NOTE_R + 1; c < bandL; c++) plain(c);
+
+  if (!eye.length) {
+    for (let c = bandL; c <= LAST; c++) plain(c, c === LAST ? { right: medium } : {});
+    ws.mergeCells(r, bandL, r, LAST);
+    return;
+  }
+  // 点眼あり：帯の左側（〜Y）をつなぎ、Z〜AF は1マスずつ
+  for (let c = bandL; c <= 25; c++) plain(c);
+  if (bandL < 25) ws.mergeCells(r, bandL, r, 25);
+  for (let c = 26; c <= LAST; c++) {
+    const cl = plain(c, { left: black('thin'), right: black(c === LAST ? 'medium' : 'thin') });
     cl.font = { name: 'ＭＳ Ｐゴシック', size: 10 };
     cl.alignment = { horizontal: 'center', vertical: 'middle' };
-    cl.border = { top: black('medium'), bottom: black('medium'), left: black('thin'), right: black(c === 32 ? 'medium' : 'thin') };
   }
   ws.getCell(r, 26).value = '点眼';
   for (const k of eye) {
@@ -337,27 +374,11 @@ export async function buildRecordSheet(day: string, form: FormKey): Promise<Reco
       ws.getCell(r, f.colName).value = o ? o.name : null;
       if (o) filled++;
       if (f.meds) {
-        // ひな形の3行目に見本の書き込み（「点眼：朝(　　)」）が残っているので消しておく
-        const band = t.merges.find(m => m[0] === tr + 2 && m[2] === tr + 2 && m[3] >= 32);
-        if (band) ws.getCell(off + tr + 2, band[1]).value = null;
+        // 服薬の〇（2行目）と、3行目（備考 E〜T・点眼の帯）。3行目はひな形の見本書き込みも消える。
         const m = o ? meds.get(nameKey(o.name)) : undefined;
         const today = m && o ? medsOnDay(m, o, pd) : [];
         if (today.length) putMeds(ws, t, off, tr, today);
-      }
-      if (f.noteCols) {
-        // 利用者の下の行（3行目）の E〜T を1つにつないで、利用者シートの備考を入れる（2026-11-28 現場の指定）。
-        // ⚠️ ひな形は部屋によって E〜S だったり E〜T だったりする（手作業の名残）。いったん外して E〜T にそろえる。
-        const [c1, c2] = f.noteCols;
-        const nr = off + tr + 2;
-        for (const mg of t.merges) {
-          if (mg[0] === tr + 2 && mg[2] === tr + 2 && mg[1] <= c2 && mg[3] >= c1) ws.unMergeCells(nr, mg[1], nr, mg[3]);
-        }
-        ws.mergeCells(nr, c1, nr, c2);
-        const nc = ws.getCell(nr, c1);
-        nc.value = (o && notes.get(nameKey(o.name))) || null;
-        // 長い備考は2行に折り返す（行の高さ 30.75pt に10ptなら2行入る）
-        nc.font = { name: 'ＭＳ Ｐゴシック', size: 10 };
-        nc.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true, indent: 1 };
+        buildThirdRow(ws, t, off, tr, (o && notes.get(nameKey(o.name))) || null, MED_EYE.filter(k => today.includes(k)));
       }
       if (f.colVisit) {
         const vc = ws.getCell(r, f.colVisit);
