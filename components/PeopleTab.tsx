@@ -37,6 +37,32 @@ export default function PeopleTab({ people, onSaved }: {
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [q, setQ] = useState('');
+  // 月間報告書（ケアマネさんへの報告）を作る月。初めは今月。
+  const [repYm, setRepYm] = useState(() => {
+    const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [repBusy, setRepBusy] = useState(false);
+
+  /** 月間報告書の Excel を作って落とす。その月に予約が入っている人の数だけシートができる。 */
+  const downloadReport = async () => {
+    setRepBusy(true); setError(''); setMsg('');
+    try {
+      const res = await fetch(`/api/monthly-report?ym=${repYm}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || '作成に失敗しました');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const cd = res.headers.get('Content-Disposition') ?? '';
+      const fm = /filename\*=UTF-8''([^;]+)/.exec(cd);
+      a.download = fm ? decodeURIComponent(fm[1]) : `月間報告書_${repYm}.xlsx`;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      setMsg(`月間報告書（${Number(repYm.slice(0, 4))}年${Number(repYm.slice(5))}月・${res.headers.get('X-Count') ?? ''}名分）を作りました。`);
+    } catch (e: any) {
+      setError(e.message);
+    } finally { setRepBusy(false); }
+  };
 
   const key = (s: string) => s.replace(/[\s　]+/g, '');
   const startEdit = (p: Person) => {
@@ -148,6 +174,17 @@ export default function PeopleTab({ people, onSaved }: {
         <div className="flex items-center gap-3 px-3 py-2 border-b border-gray-100 flex-wrap">
           <span className="font-bold text-gray-800">利用者一覧</span>
           <span className="text-xs text-gray-500 tabular-nums">{people.length}名（食事管理アプリのショート名簿）</span>
+          {/* 月間報告書：選んだ月に予約が入っている人の数だけ、基本情報を入れたシートを作る（2026-11-30 現場の要望） */}
+          <span className="inline-flex items-center gap-1 rounded-lg bg-violet-50 border border-violet-200 px-2 py-1"
+            title="選んだ月に利用した方の人数分、基本情報（事業所・ケアマネ・氏名・生年月日・利用日・要介護度）を入れた月間報告書を Excel で作ります。">
+            <span className="text-xs font-semibold text-violet-800">📄 月間報告書</span>
+            <input type="month" value={repYm} onChange={e => setRepYm(e.target.value)}
+              className="border border-violet-300 rounded px-1 py-0.5 text-xs bg-white" />
+            <button onClick={downloadReport} disabled={repBusy || !repYm}
+              className="bg-violet-600 text-white rounded px-2 py-1 text-xs font-bold hover:bg-violet-700 disabled:opacity-40">
+              {repBusy ? '作成中…' : 'Excelを作る'}
+            </button>
+          </span>
           <input value={q} onChange={e => setQ(e.target.value)} placeholder="氏名・ふりがなで探す"
             className="ml-auto border border-gray-200 rounded-md px-2 py-1 text-sm w-56" />
         </div>

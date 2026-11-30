@@ -3,14 +3,14 @@
 # 様式は罫線・結合・フォントが細かく、書き起こすと必ずずれる。
 # 見本をそのまま型として持ち、日付と氏名だけ差し替える作りにする。
 #
-#   python extract-template.py <xlsx> <開始行> <行数> <列数> <出力json>
+#   python extract-template.py <xlsx> <開始行> <行数> <列数> <出力json> [シート名]
 import sys, json, datetime
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter as L
 
 src, top, nrows, ncols, out = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 wb = load_workbook(src)
-ws = wb[wb.sheetnames[0]]
+ws = wb[sys.argv[6]] if len(sys.argv) > 6 else wb[wb.sheetnames[0]]   # シート名を省くと先頭のシート
 
 
 def argb(c):
