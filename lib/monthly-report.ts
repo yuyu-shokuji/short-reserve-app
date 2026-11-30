@@ -48,6 +48,23 @@ const AT = {
 } as const;
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
+/**
+ * 居宅介護支援事業者名の欄。1行に収まらない長さのときは「居宅介護支援事業所」の前後で改行して、
+ * この語が途中で切れないようにする（2026-11-30 現場の指定）。
+ * 欄は D〜F の3列（標準の幅）で、11pt の全角だと1行に12字ほど。半角は0.5字と数える。
+ */
+const JIGYOSHO_WORD = '居宅介護支援事業所';
+const JIGYOSHO_LINE = 12;
+export function wrapJigyosho(name: string): string {
+  const s = String(name ?? '').trim();
+  // 半角（英数字・記号・半角カナ）は0.5字
+  const width = [...s].reduce((n, ch) => n + (/[\x20-\x7e｡-ﾟ]/.test(ch) ? 0.5 : 1), 0);
+  const i = s.indexOf(JIGYOSHO_WORD);
+  if (width <= JIGYOSHO_LINE || i < 0) return s;
+  return [s.slice(0, i), JIGYOSHO_WORD, s.slice(i + JIGYOSHO_WORD.length)]
+    .map(x => x.trim()).filter(Boolean).join('\n');
+}
+
 /** シート名に使えない文字を除いて31文字に（Excel の決まり）。同じ名前は番号を付けて分ける。 */
 function sheetNameOf(name: string, used: Set<string>): string {
   const base = name.replace(/[\\/?*[\]:]/g, '').slice(0, 28) || '利用者';
@@ -115,7 +132,7 @@ export async function buildMonthlyReport(ym: string): Promise<MonthlyReport> {
     const who = info.get(nameKey(p.name));
     const put = ([r, c]: readonly [number, number], v: any) => { ws.getCell(r, c).value = v === '' ? null : v; };
     put(AT.title, `${y}年　${mo}月　月間報告書`);
-    put(AT.jigyosho, who?.jigyosho ?? '');
+    put(AT.jigyosho, wrapJigyosho(who?.jigyosho ?? ''));
     put(AT.caremane, who?.caremane ? `${who.caremane}　様` : '');
     put(AT.name, `${p.name}　様`);
     put(AT.days, '実績参照');
