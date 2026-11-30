@@ -80,7 +80,7 @@ export default function PeopleTab({ people, onSaved }: {
   );
 
   return (
-    <div className="grid gap-3 md:grid-cols-[380px_1fr] items-start">
+    <div className="grid gap-3 md:grid-cols-[440px_1fr] items-start">
       {/* 追加・編集 */}
       <div className={`bg-white rounded-xl border shadow-sm p-4 space-y-3 ${editing ? 'border-sky-300' : 'border-emerald-200'}`}>
         <div className="flex items-center gap-2">
@@ -110,9 +110,11 @@ export default function PeopleTab({ people, onSaved }: {
           <span className="font-semibold">連絡先</span>
           <input value={f.contact} onChange={e => setF({ ...f, contact: e.target.value })} className={input} />
         </label>
+        {/* 備考は記録表①の利用者の下の行（E〜Y）に出る。長めに書けるよう複数行にする（2026-11-30 現場の指定）。 */}
         <label className="block text-xs text-gray-600 space-y-1">
-          <span className="font-semibold">備考</span>
-          <input value={f.note} onChange={e => setF({ ...f, note: e.target.value })} className={input} />
+          <span className="font-semibold">備考（記録表①に出ます）</span>
+          <textarea value={f.note} rows={4} onChange={e => setF({ ...f, note: e.target.value })}
+            className={`${input} resize-y leading-relaxed`} />
         </label>
 
         {/* 服薬管理。チェックした所が記録表①の服薬管理欄に〇で出る。 */}

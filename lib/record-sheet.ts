@@ -41,22 +41,14 @@ const FORMS = {
   '1': {
     tpl: rec1 as unknown as Template,
     label: '記録表①',
-    date: { year: 11, month: 13, day: 15, dow: 17 },   // K / M / O / Q
-    dayUnit: 0,                                        // ①は「日」のセルがひな形にある
     roomBreak: false,                                  // ①は棟名と番号の間に全角空きがある
     roomRows: [5, 8, 11, 14, 17, 20, 23, 26, 29, 32],
     colRoom: 2, colName: 3, colVisit: 33,              // B / C / AG
     meds: true,                                        // 服薬管理欄（Z〜AF）がある
-    noteCols: [5, 20] as [number, number],             // 利用者の下の行の E〜T に備考
   },
   '2': {
     tpl: rec2 as unknown as Template,
     label: '記録表②',
-    // ⚠️ ②のひな形には「日」のセルが無い（K年 M月数字 N月 O日数字 P曜日）。
-    //    表示形式で「22日」と出すと列が狭くて ### になるので、P に「日」を入れて
-    //    曜日を Q へ1つずらす。①と同じ並びになる。
-    date: { year: 11, month: 13, day: 15, dow: 17 },   // K / M / O / Q（ずらしたあと）
-    dayUnit: 16,                                       // P に「日」を足す
     // ⚠️ ②の居室名は「すみれ０１」と詰まっていて、列が狭いので折り返しで表示される。
     //    書体が ＭＳ Ｐゴシック（字幅がばらばら）なので、棟名によって折れる位置が変わり、
     //    さくらだと「さくら０／７」と割れてしまう。棟名のあとで必ず改行させる。
@@ -64,11 +56,41 @@ const FORMS = {
     roomRows: [5, 9, 13, 17, 21, 25, 29, 33, 37, 41],
     colRoom: 2, colName: 3, colVisit: 0,               // ②に来所帰所の欄は無い
     meds: false,
-    noteCols: null,
   },
 } as const;
 
 export type FormKey = keyof typeof FORMS;
+
+/**
+ * 1行目の見出し（タイトルと日付）を並べ直す。①②共通。
+ * ⚠️ ひな形はタイトル B〜J のすぐ右に年が来ていて、タイトルと年が重なって見えた（2026-11-30 現場の指摘）。
+ *    年から右を1セルずつずらし、タイトルを B〜K に広げる：L〜M 年 ／ N 月の数字 ／ O「月」／
+ *    P 日の数字 ／ Q「日」／ R 曜日。
+ * ⚠️ ②のひな形には「日」のセルが無い（表示形式で「22日」と出すと列が狭くて ### になる）ので、
+ *    ここで「日」を独立したセルとして置く。
+ */
+function layoutTitle(ws: ExcelJS.Worksheet, t: Template, off: number, y: number, m: number, d: number, dow: string) {
+  for (const mg of t.merges) if (mg[0] === 1) ws.unMergeCells(off + mg[0], mg[1], off + mg[2], mg[3]);
+  const title = t.cells.find(x => x.r === 1 && x.c === 2)?.v ?? '';
+  const titleStyle = tplStyle(t, 1, 2);
+  const dateStyle = tplStyle(t, 1, 11);            // ひな形の「年」のセルの見た目（16pt・中央）
+  for (let r = 1; r <= 3; r++) for (let c = 2; c <= 18; c++) {
+    const cl = ws.getCell(off + r, c);
+    cl.value = null;
+    cl.style = { ...((c <= 11 ? titleStyle : dateStyle) as any) };
+  }
+  const put = (c1: number, c2: number, v: any) => {
+    ws.mergeCells(off + 1, c1, off + 3, c2);
+    ws.getCell(off + 1, c1).value = v;
+  };
+  put(2, 11, title);            // B〜K タイトル
+  put(12, 13, `${y}年`);        // L〜M
+  put(14, 14, m);               // N
+  put(15, 15, '月');            // O
+  put(16, 16, d);               // P
+  put(17, 17, '日');            // Q
+  put(18, 18, `（${dow}）`);    // R（括弧は全角にそろえる。見本は全角と半角が混ざっていた）
+}
 
 /** ひな形のそのマスの見た目。無ければ空。 */
 function tplStyle(t: Template, r: number, c: number) {
@@ -135,6 +157,8 @@ const nameKey = (s: string) => String(s ?? '').replace(/[\s　]+/g, '');
 const MARK = '〇';
 // 〇は大きめ・薄いグレー（現場の指定。26pt → 24pt・グレーに変更 2026-10-30）。マスは 幅 約42px × 高さ 30.75pt。
 const MARK_FONT = { name: 'ＭＳ Ｐゴシック', size: 24, color: { argb: 'FFBFBFBF' } };
+/** 服薬しないマス（利用者がいるときだけ）。〇と同じ大きさ・薄いグレー。 */
+const SLASH = '／';
 
 /**
  * その日に〇を付ける服薬だけに絞る（2026-10-30 現場の指定）。
@@ -161,10 +185,11 @@ const black = (style: 'thin' | 'medium') => ({ style, color: { argb: 'FF000000' 
  *    左の残り（〜Y）はつなぎ直す。
  */
 function putMeds(ws: ExcelJS.Worksheet, t: Template, off: number, tr: number, meds: MedKey[]) {
+  // 利用者がいる部屋だけ呼ぶ。〇でないマスは「／」（2026-11-30 現場の指定。空いていると書き忘れと見分けられない）。
+  // 利用者がいない部屋は空白のまま（あとから人が入ったときに書き込めるように）。
   for (const k of MED_INTERNAL) {
-    if (!meds.includes(k)) continue;
     const c = ws.getCell(off + tr + 1, MED_COL[k]);
-    c.value = MARK;
+    c.value = meds.includes(k) ? MARK : SLASH;
     c.font = MARK_FONT;
     c.alignment = { horizontal: 'center', vertical: 'middle' };
   }
@@ -172,18 +197,17 @@ function putMeds(ws: ExcelJS.Worksheet, t: Template, off: number, tr: number, me
 
 /**
  * 記録表①の利用者の下の行（部屋の3行目）を組み直す。
- *   E〜T … 1つにつないで利用者の備考（2026-11-28）
- *   帯   … ひな形の「V（またはW）〜AF」のつながったセル。点眼がある日だけ Z〜AF を切り離して
- *          Z に「点眼」、朝/昼/夕/眠 → 朝食後/昼食後/夕食後/眠前 の列に〇
+ *   E〜Y … 1つにつないで利用者の備考。中央そろえ（2026-11-30 に E〜T から広げた）
+ *   Z〜AF … 点眼の設定がある人だけ1マスずつに分けて、Z に「点眼」、朝/昼/夕/眠 → 朝食後/昼食後/夕食後/眠前 の列に
+ *            その日の分は〇、それ以外は／。点眼の設定が無い人・空き部屋は1つにつないだ空欄。
  * ⚠️ ひな形は部屋ごとに形がばらばら（E〜S＋V〜AF、E〜T＋W〜AF、E〜S＋T〜AF など）。
- *    いったん全部外してから、E〜T と U 以降の帯に作り直す。部分的に外すと、帯の残りが
- *    罫線のないバラのセルになる（2026-11-30 22〜23行目の U〜X で線が消えていた）。
+ *    いったん全部外してから組み直す。部分的に外すと、残りが罫線のないバラのセルになる
+ *    （2026-11-30 22〜23行目の U〜X で線が消えていた）。
  */
-function buildThirdRow(ws: ExcelJS.Worksheet, t: Template, off: number, tr: number, note: string | null, eye: MedKey[]) {
+function buildThirdRow(ws: ExcelJS.Worksheet, t: Template, off: number, tr: number,
+  note: string | null, eye: { has: MedKey[]; today: MedKey[] } | null) {
   const r = off + tr + 2;
-  const NOTE_L = 5, NOTE_R = 20, LAST = 32;               // E〜T ／ 帯の右端 AF
-  const tplBand = t.merges.find(m => m[0] === tr + 2 && m[2] === tr + 2 && m[3] >= LAST);
-  const bandL = Math.max(tplBand ? tplBand[1] : NOTE_R + 1, NOTE_R + 1);   // 帯は U より右から
+  const NOTE_L = 5, NOTE_R = 25, BAND_L = 26, LAST = 32;   // E〜Y ／ Z〜AF
   for (const m of t.merges) {
     if (m[0] === tr + 2 && m[2] === tr + 2 && m[1] >= NOTE_L) ws.unMergeCells(r, m[1], r, m[3]);
   }
@@ -195,43 +219,47 @@ function buildThirdRow(ws: ExcelJS.Worksheet, t: Template, off: number, tr: numb
     return cl;
   };
 
-  // 備考（E〜T）
+  // 備考（E〜Y）
   for (let c = NOTE_L; c <= NOTE_R; c++) plain(c, { ...(c === NOTE_L ? { left: medium } : {}), ...(c === NOTE_R ? { right: medium } : {}) });
   ws.mergeCells(r, NOTE_L, r, NOTE_R);
   const nc = ws.getCell(r, NOTE_L);
   nc.value = note || null;
   // 長い備考は2行に折り返す（行の高さ 30.75pt に10ptなら2行入る）
   nc.font = { name: 'ＭＳ Ｐゴシック', size: 10 };
-  nc.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true, indent: 1 };
+  nc.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
 
-  // T と帯のあいだ（U、V…）はひな形どおり単独のセル。線だけそろえる
-  for (let c = NOTE_R + 1; c < bandL; c++) plain(c);
-
-  if (!eye.length) {
-    for (let c = bandL; c <= LAST; c++) plain(c, c === LAST ? { right: medium } : {});
-    ws.mergeCells(r, bandL, r, LAST);
+  if (!eye || !eye.has.length) {
+    for (let c = BAND_L; c <= LAST; c++) plain(c, c === LAST ? { right: medium } : {});
+    ws.mergeCells(r, BAND_L, r, LAST);
     return;
   }
-  // 点眼あり：帯の左側（〜Y）をつなぎ、Z〜AF は1マスずつ
-  for (let c = bandL; c <= 25; c++) plain(c);
-  if (bandL < 25) ws.mergeCells(r, bandL, r, 25);
-  for (let c = 26; c <= LAST; c++) {
+  // 点眼の設定がある人：Z〜AF は1マスずつ
+  for (let c = BAND_L; c <= LAST; c++) {
     const cl = plain(c, { left: black('thin'), right: black(c === LAST ? 'medium' : 'thin') });
     cl.font = { name: 'ＭＳ Ｐゴシック', size: 10 };
     cl.alignment = { horizontal: 'center', vertical: 'middle' };
   }
-  ws.getCell(r, 26).value = '点眼';
-  for (const k of eye) {
+  ws.getCell(r, BAND_L).value = '点眼';
+  for (const k of MED_EYE) {
     const cl = ws.getCell(r, MED_COL[k]);
-    cl.value = MARK;
+    cl.value = eye.today.includes(k) ? MARK : SLASH;
     cl.font = MARK_FONT;
   }
 }
 
-/** その日、どの部屋に誰がいるか。「棟-部屋番号」→ 予約。 */
+/**
+ * その日、どの部屋に誰がいるか。「棟-部屋番号」→ 予約。
+ * ⚠️ 同じ部屋で同じ日に入れ替わるとき（Aさん10:00退所→Bさん15:00入所）は、
+ *    **朝の時点でいる人（先に入っている人＝退所する人）**を書く（2026-11-30 現場の指定）。
+ *    以前は後から入る人が上書きしていた。
+ */
 function occupantsOn(stays: Stay[], day: string) {
   const by = new Map<string, Stay>();
-  for (const s of stays) if (day >= s.start && day <= s.end) by.set(s.key, s);
+  for (const s of stays) {
+    if (day < s.start || day > s.end) continue;
+    const cur = by.get(s.key);
+    if (!cur || s.start < cur.start) by.set(s.key, s);
+  }
   return by;
 }
 
@@ -344,20 +372,8 @@ export async function buildRecordSheet(day: string, form: FormKey): Promise<Reco
     }
     for (const [r1, c1, r2, c2] of t.merges) ws.mergeCells(off + r1, c1, off + r2, c2);
 
-    // 日付
-    ws.getCell(off + 1, f.date.year).value = `${py}年`;
-    ws.getCell(off + 1, f.date.month).value = pm;
-    ws.getCell(off + 1, f.date.day).value = pdd;
-    if (f.dayUnit) {
-      // 「日」はひな形の「月」と同じ見た目、曜日はひな形の曜日セルの見た目を引き継ぐ
-      const u = ws.getCell(off + 1, f.dayUnit);
-      u.value = '日';
-      u.style = { ...(tplStyle(t, 1, f.date.month + 1) as any) };
-      const w = ws.getCell(off + 1, f.date.dow);
-      w.style = { ...(tplStyle(t, 1, f.dayUnit) as any) };
-    }
-    // 曜日の括弧は見本で全角と半角が混ざっていた（手作業の名残）。全角にそろえる。
-    ws.getCell(off + 1, f.date.dow).value = `（${dow}）`;
+    // タイトルと日付
+    layoutTitle(ws, t, off, py, pm, pdd, dow);
 
     // 居室と利用者
     f.roomRows.forEach((tr, i) => {
@@ -374,11 +390,13 @@ export async function buildRecordSheet(day: string, form: FormKey): Promise<Reco
       ws.getCell(r, f.colName).value = o ? o.name : null;
       if (o) filled++;
       if (f.meds) {
-        // 服薬の〇（2行目）と、3行目（備考 E〜T・点眼の帯）。3行目はひな形の見本書き込みも消える。
-        const m = o ? meds.get(nameKey(o.name)) : undefined;
-        const today = m && o ? medsOnDay(m, o, pd) : [];
-        if (today.length) putMeds(ws, t, off, tr, today);
-        buildThirdRow(ws, t, off, tr, (o && notes.get(nameKey(o.name))) || null, MED_EYE.filter(k => today.includes(k)));
+        // 服薬の〇／（2行目）と、3行目（備考 E〜Y・点眼）。3行目はひな形の見本書き込みも消える。
+        // 利用者がいない部屋は服薬欄を空白にしておく（あとから人が入ったときに書き込めるように）。
+        const m = (o && meds.get(nameKey(o.name))) || [];
+        const today = o ? medsOnDay(m, o, pd) : [];
+        if (o) putMeds(ws, t, off, tr, today);
+        buildThirdRow(ws, t, off, tr, (o && notes.get(nameKey(o.name))) || null,
+          o ? { has: MED_EYE.filter(k => m.includes(k)), today: MED_EYE.filter(k => today.includes(k)) } : null);
       }
       if (f.colVisit) {
         const vc = ws.getCell(r, f.colVisit);

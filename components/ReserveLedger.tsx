@@ -120,6 +120,18 @@ const MEAL_ROWS: { key: MealKey; label: string; tint: string }[] = [
 ];
 
 const dowOf = (y: number, m: number, d: number) => WD[new Date(y, m - 1, d).getDay()];
+/** 'YYYY-MM-DD' の曜日（予約の入力欄の横に出す。2026-11-30 現場の指定）。 */
+const dowOfIso = (iso: string) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return m ? dowOf(Number(m[1]), Number(m[2]), Number(m[3])) : '';
+};
+/** 曜日の札。土日は色を付けて、週末の入退所に気づけるようにする。 */
+const DowTag = ({ iso }: { iso: string }) => {
+  const w = dowOfIso(iso);
+  if (!w) return null;
+  const color = w === '日' ? 'text-red-600' : w === '土' ? 'text-blue-600' : 'text-gray-700';
+  return <span className={`w-8 text-center text-sm font-bold ${color}`}>（{w}）</span>;
+};
 const dowColor = (w: string) => (w === '日' ? 'text-red-500' : w === '土' ? 'text-blue-500' : 'text-gray-500');
 const dowBg = (w: string) => (w === '日' ? 'bg-red-50' : w === '土' ? 'bg-blue-50' : '');
 
@@ -1761,6 +1773,7 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
                 <input type="date" value={form.start}
                   onChange={e => patch({ start: e.target.value, end: form.end < e.target.value ? e.target.value : form.end })}
                   className="border border-gray-200 rounded-md px-2 py-1.5 text-sm" />
+                <DowTag iso={form.start} />
                 <button type="button" onClick={() => { const s = addDays(form.start, 1); patch({ start: s, end: form.end < s ? s : form.end }); }}
                   className="px-2 py-1.5 rounded bg-gray-100 hover:bg-gray-200 font-bold">＋</button>
               </div>
@@ -1773,6 +1786,7 @@ export default function ReserveLedger({ year, month, people, nameMode, reloadKey
                 <input type="date" value={form.end} min={form.start}
                   onChange={e => patch({ end: e.target.value })}
                   className="border border-gray-200 rounded-md px-2 py-1.5 text-sm" />
+                <DowTag iso={form.end} />
                 <button type="button" onClick={() => patch({ end: addDays(form.end, 1) })}
                   className="px-2 py-1.5 rounded bg-gray-100 hover:bg-gray-200 font-bold">＋</button>
               </div>
