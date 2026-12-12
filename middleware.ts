@@ -1,24 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-// 認証不要のパス（ログイン画面とログインAPI）
-const PUBLIC_PATHS = ['/login', '/api/auth/login'];
+// 2026-12-12 予約台帳は食事管理アプリのショート画面へ統合した。
+// このアプリはもう使わない：画面はすべて統合先へ移し、API は書き込みも含めて止める
+// （古い画面を開いたままの人が保存しても、本番シートに書かないように）。
+const MOVED_TO = 'https://meal-app-eta-nine.vercel.app/short';
 
 export function middleware(req: NextRequest) {
-  const { pathname } = req.nextUrl;
-
-  if (PUBLIC_PATHS.some((p) => pathname.startsWith(p))) {
-    return NextResponse.next();
+  if (req.nextUrl.pathname.startsWith('/api/')) {
+    return NextResponse.json(
+      { error: `予約台帳は食事管理アプリへ移りました。${MOVED_TO} を開いてください（「ショート用」のパスワード）。` },
+      { status: 410 },
+    );
   }
-
-  // 入力(auth)・厨房(kauth)・経理(aauth)とは別のクッキー＝相互にログインは共有しない
-  const auth = req.cookies.get('rauth')?.value;
-  if (auth === 'ok') {
-    return NextResponse.next();
-  }
-
-  const loginUrl = req.nextUrl.clone();
-  loginUrl.pathname = '/login';
-  return NextResponse.redirect(loginUrl);
+  // 307（一時的）にしておく：308 はブラウザが覚えてしまい、戻したくなっても戻せない
+  return NextResponse.redirect(MOVED_TO, 307);
 }
 
 export const config = {
