@@ -212,3 +212,41 @@ export async function writeSheetAoa(sheetName: string, aoa: any[][]): Promise<vo
   }));
   invalidate();
 }
+
+/**
+ * 1行だけ消す（行ごと。ほかの行には触らない）。rowIdx は0始まり（見出しの行＝0）。
+ *
+ * 以前は予約の削除でシート全体を読み直して書き直していた（writeSheetAoa）。それだと
+ *   ・同じ瞬間にほかの人が保存した変更を、古い内容で上書きして消してしまう
+ *   ・消してから書くまでの間、シートが空に見える（その間に読んだ人や食事の書き出しが「予約0件」と思う）
+ * ため、2026-12-12 にこの形に変えた。
+ *
+ * 消す直前にその行を読み直し、check が通らない（並びが変わっていた）ときは消さずに止める。
+ * beforeDelete（削除ログへの退避など）は、確かめたあと・消す前に1回だけ呼ぶ。
+ * 行の削除そのものは、やり直すと別の行を消してしまうおそれがあるので withRetry にかけない。
+ */
+export async function deleteRow(
+  sheetName: string, rowIdx: number,
+  check: (row: any[]) => boolean,
+  beforeDelete?: () => Promise<void>,
+): Promise<void> {
+  if (!Number.isInteger(rowIdx) || rowIdx < 1) throw new Error('消す行が正しくありません');
+  const sid = assertConfigured();
+  const sh = await getSheetsClient();
+  const meta = await withRetry(() => sh.spreadsheets.get({ spreadsheetId: sid, fields: 'sheets.properties(sheetId,title)' }));
+  const sheetId = meta.data.sheets?.find(s => s.properties?.title === sheetName)?.properties?.sheetId;
+  if (sheetId == null) throw new Error(`シート「${sheetName}」が見つかりません`);
+  const cur = await withRetry(() => sh.spreadsheets.values.get({
+    spreadsheetId: sid, range: `'${sheetName}'!${rowIdx + 1}:${rowIdx + 1}`, valueRenderOption: 'UNFORMATTED_VALUE',
+  }));
+  if (!check(cur.data.values?.[0] ?? [])) {
+    invalidate();
+    throw new Error('ほかの人の操作で予約の並びが変わっていました。画面を「更新」してから、もう一度消してください');
+  }
+  if (beforeDelete) await beforeDelete();
+  await sh.spreadsheets.batchUpdate({
+    spreadsheetId: sid,
+    requestBody: { requests: [{ deleteDimension: { range: { sheetId, dimension: 'ROWS', startIndex: rowIdx, endIndex: rowIdx + 1 } } }] },
+  });
+  invalidate();
+}

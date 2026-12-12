@@ -9,7 +9,7 @@
 // 食事管理アプリの ショート_名 で「列10が非表示と衝突して人が消える」事故があったため。
 
 import {
-  readSheets, writeSheetAoa, batchWrite, ensureSheetExists, appendRow,
+  readSheets, deleteRow, batchWrite, ensureSheetExists, appendRow,
   SHEET, type CellWrite, type CellClear,
 } from './sheets';
 import { classifyOverlap, isBlocking, type Span } from './overlap';
@@ -424,12 +424,14 @@ export async function deleteReservation(id: string): Promise<Reservation> {
   const removed = parseRow(grid.rows[rowIdx], grid.col, rowIdx);
   if (!removed) throw new Error('この予約は見つかりませんでした');
 
+  // その行だけを消す（シート全体を書き直さない＝同じ瞬間のほかの人の保存を消さない。lib/sheets.ts の deleteRow）。
+  // 消す直前に読み直して、同じ予約のままか確かめる。IDの無い古い行（#n）は中身が同じかで確かめる。
+  const same = id.startsWith('#')
+    ? (row: any[]) => parseRow(row, grid.col, rowIdx)?.name === removed.name
+        && parseRow(row, grid.col, rowIdx)?.start === removed.start && parseRow(row, grid.col, rowIdx)?.end === removed.end
+    : (row: any[]) => cell(row, grid.col['ID']) === id;
   // 先に削除ログへ退避してから消す。順番が逆だと、ログを書く前に落ちたときに中身が失われる。
-  await logDeletion(removed);
-
-  const out = grid.rows.map(r => r.map((c: any) => (c === '' ? null : c)));
-  out.splice(rowIdx, 1);
-  await writeSheetAoa(SHEET.reserve, out);
+  await deleteRow(SHEET.reserve, rowIdx, same, () => logDeletion(removed));
   return removed;
 }
 
