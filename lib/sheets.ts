@@ -250,3 +250,48 @@ export async function deleteRow(
   });
   invalidate();
 }
+
+// ── 同時に使っても壊れない書き込み（2026-12-12） ─────────────────────────
+// 予約の保存は「読んだときの行番号」に書いていた。その間にほかの人が上の行を消すと行がずれ、
+// 別の予約に上書きしてしまう。新しい予約も「読んだときの最後の行の次」に書いていたので、
+// 2人が同時に足すと同じ行に重なっていた。そこで、書く直前にIDで行を探し直す／新しい行は
+// Sheets の append（同時に足しても必ず別の行になる）で足す、に変えた。
+
+/** その列を、覚えておいた内容を使わずに読み、値が key の行（0始まり・見出し＝0）を探す。無ければ -1。 */
+export async function findRowFresh(sheetName: string, col: number, key: string): Promise<number> {
+  const sid = assertConfigured();
+  const sh = await getSheetsClient();
+  const L = colLetter(col);
+  const res = await withRetry(() => sh.spreadsheets.values.get({
+    spreadsheetId: sid, range: `'${sheetName}'!${L}:${L}`, valueRenderOption: 'UNFORMATTED_VALUE',
+  }));
+  const vals = res.data.values ?? [];
+  return vals.findIndex((r, i) => i >= 1 && String(r?.[0] ?? '').trim() === key);
+}
+
+/** 1行を、覚えておいた内容を使わずに読む。 */
+export async function readRowFresh(sheetName: string, rowIdx: number): Promise<any[]> {
+  const sid = assertConfigured();
+  const sh = await getSheetsClient();
+  const res = await withRetry(() => sh.spreadsheets.values.get({
+    spreadsheetId: sid, range: `'${sheetName}'!${rowIdx + 1}:${rowIdx + 1}`, valueRenderOption: 'UNFORMATTED_VALUE',
+  }));
+  return res.data.values?.[0] ?? [];
+}
+
+/**
+ * 末尾に1行足す（予約の新規用）。同時に足しても必ず別の行になる。
+ * やり直すと同じ予約が2行できてしまうので withRetry にはかけない。
+ */
+export async function appendRowOnce(sheetName: string, row: any[]): Promise<void> {
+  const sid = assertConfigured();
+  const sh = await getSheetsClient();
+  await sh.spreadsheets.values.append({
+    spreadsheetId: sid,
+    range: `'${sheetName}'!A:A`,
+    valueInputOption: 'RAW',
+    insertDataOption: 'INSERT_ROWS',
+    requestBody: { values: [row.map(c => c ?? '')] },
+  });
+  invalidate();
+}

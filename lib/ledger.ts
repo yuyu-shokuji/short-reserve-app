@@ -9,7 +9,7 @@
 // 食事管理アプリの ショート_名 で「列10が非表示と衝突して人が消える」事故があったため。
 
 import {
-  readSheets, deleteRow, batchWrite, ensureSheetExists, appendRow,
+  readSheets, deleteRow, batchWrite, ensureSheetExists, appendRow, appendRowOnce, findRowFresh, readRowFresh,
   SHEET, type CellWrite, type CellClear,
 } from './sheets';
 import { classifyOverlap, isBlocking, type Span } from './overlap';
@@ -353,7 +353,7 @@ function validate(p: SaveParams, rooms: Room[]): void {
   if (eachDate(p.start, p.end).length > 200) throw new Error('期間が長すぎます（200日まで）');
 }
 
-/** 予約を追加（id なし）または更新（id あり）。1回の batchWrite で書く。 */
+/** 予約を追加（id なし＝末尾に append）または更新（id あり＝書く直前にIDで行を探し直して書く）。 */
 export async function saveReservation(p: SaveParams): Promise<string> {
   const { grid, rooms } = await loadAll();
   validate(p, rooms);
@@ -377,15 +377,9 @@ export async function saveReservation(p: SaveParams): Promise<string> {
   const id = (p.id && !p.id.startsWith('#')) ? p.id
     : `R${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`;
 
-  const writes: CellWrite[] = [];
-  const clears: CellClear[] = [];
-  const put = (key: string, value: string | number) => {
-    const c = grid.col[key];
-    if (value === '' || value == null) clears.push({ sheet: SHEET.reserve, row: rowIdx, col: c });
-    else writes.push({ sheet: SHEET.reserve, row: rowIdx, col: c, value });
-    // 見出しが無くて右端に作った列は、見出しも一緒に書く
-    if (c >= grid.headWidth) writes.push({ sheet: SHEET.reserve, row: 0, col: c, value: key });
-  };
+  // 書く中身（列 → 値）。どの行に書くかは、書く直前に決め直す（下）。
+  const fields: [string, string | number][] = [];
+  const put = (key: string, value: string | number) => { fields.push([key, value]); };
 
   put('ID', id);
   put('氏名', p.name.trim());
@@ -403,7 +397,37 @@ export async function saveReservation(p: SaveParams): Promise<string> {
   put('備考', (p.note ?? '').trim());
   if (isNewRow) put('登録日時', nowStamp());
 
-  await batchWrite(writes, clears);
+  // 見出しが無くて右端に作った列は、見出しも書く
+  const heads: CellWrite[] = fields.filter(([k]) => grid.col[k] >= grid.headWidth)
+    .map(([k]) => ({ sheet: SHEET.reserve, row: 0, col: grid.col[k], value: k }));
+  if (heads.length) await batchWrite(heads);
+
+  if (isNewRow) {
+    // 新しい行は append で足す（同時に足しても別の行になる。lib/sheets.ts）
+    const row: any[] = [];
+    for (const [k, v] of fields) row[grid.col[k]] = v === '' ? null : v;
+    await appendRowOnce(SHEET.reserve, Array.from(row, c => c ?? null));
+  } else {
+    // 書く直前に、この予約がいま何行目にあるかを探し直す（ほかの人が上の行を消すと行がずれるため）
+    let at = -1;
+    if (p.id && !p.id.startsWith('#')) {
+      at = await findRowFresh(SHEET.reserve, grid.col['ID'], p.id);
+    } else {
+      // IDの無い古い行（#n）は、同じ行のまま中身が変わっていないかで確かめる
+      const was = parseRow(grid.rows[rowIdx], grid.col, rowIdx);
+      const now = parseRow(await readRowFresh(SHEET.reserve, rowIdx), grid.col, rowIdx);
+      if (was && now && now.name === was.name && now.start === was.start && now.end === was.end
+        && now.building === was.building && now.room === was.room) at = rowIdx;
+    }
+    if (at < 1) throw new Error('この予約は見つかりませんでした（他の人が消したか、並びが変わりました。画面を「更新」してください）');
+    const writes: CellWrite[] = [];
+    const clears: CellClear[] = [];
+    for (const [k, v] of fields) {
+      if (v === '' || v == null) clears.push({ sheet: SHEET.reserve, row: at, col: grid.col[k] });
+      else writes.push({ sheet: SHEET.reserve, row: at, col: grid.col[k], value: v });
+    }
+    await batchWrite(writes, clears);
+  }
   // 消したものを戻したときは、削除ログ側にも「取消」と印を付けて食い違いを残さない
   if (p.restore) await markDeletionUndone(id);
   return id;
